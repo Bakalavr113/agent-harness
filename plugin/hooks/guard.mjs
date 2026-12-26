@@ -6,12 +6,13 @@ import { resolve } from 'node:path'
 import { CONFIG_FILE, ConfigError, loadConfig } from '../core/config.mjs'
 import { record } from '../core/events.mjs'
 import { decide } from '../core/policy.mjs'
-import { CannotJudge, DEFAULT_BASE, mergeBase } from '../core/verify.mjs'
+import { secretFiles } from '../core/sandbox.mjs'
+import { CannotJudge, defaultBase, mergeBase } from '../core/verify.mjs'
 
 /** the base where there is one; a project without a remote is guarded by its working copy */
 function baseOrNone(root) {
 	try {
-		return mergeBase(root, DEFAULT_BASE)
+		return mergeBase(root, defaultBase(root))
 	} catch (e) {
 		if (e instanceof CannotJudge) return undefined
 		throw e
@@ -33,7 +34,7 @@ function judge(event, root) {
 		const { config } = loadConfig(root, baseOrNone(root))
 		const isTracked = (rel) =>
 			spawnSync('git', ['ls-files', '--error-unmatch', '--', rel], { cwd: root, stdio: 'ignore' }).status === 0
-		return decide(event, { root, config, isTracked })
+		return decide(event, { root, config, isTracked, secretFiles: (from) => secretFiles(root, config, from) })
 	} catch (e) {
 		if (!(e instanceof ConfigError)) throw e
 		return e.missing ? null : onBrokenConfig(event, root, e.message)

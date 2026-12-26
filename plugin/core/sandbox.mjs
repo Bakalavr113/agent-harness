@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
-import { matches } from './globs.mjs'
+import { matches, normal } from './globs.mjs'
 
 const SEATBELT = '/usr/bin/sandbox-exec'
 const HOME_KEYS = ['.ssh', '.aws', '.gnupg', '.config/gcloud', '.config/gh', '.netrc']
@@ -31,16 +31,47 @@ const PROBES = {
 /** installed is not enough: neither tool can start everywhere, so it is tried */
 export const has = (tool) => PROBES[tool]()
 
+/** what a folder holds, or null when this user may not look, as in the data folder of a container */
+function entries(dir) {
+	try {
+		return readdirSync(dir, { withFileTypes: true })
+	} catch (e) {
+		if (e.code === 'EACCES' || e.code === 'EPERM') return null
+		throw e
+	}
+}
+
+/** the key files under a folder of the project, one by one, as paths from the root */
+export function secretFiles(root, { secrets, secretsAllowed }, from = '') {
+	const found = []
+	const walk = (dir) => {
+		for (const entry of entries(dir) ?? []) {
+			const path = join(dir, entry.name)
+			const name = relative(root, path)
+			if (entry.isDirectory()) {
+				if (!NOT_SEARCHED.includes(entry.name)) walk(path)
+			} else if (matches(name, secrets) && !matches(name, secretsAllowed)) found.push(name)
+		}
+	}
+	const start = join(root, from)
+	if (statSync(start, { throwIfNoEntry: false })?.isDirectory()) walk(start)
+	return found
+}
+
 /** files and folders that hold keys; a folder that matches is taken whole */
 function findSecrets(root, { secrets, secretsAllowed }) {
 	const found = []
 	const walk = (dir) => {
-		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+		for (const entry of entries(dir) ?? []) {
 			const path = join(dir, entry.name)
 			const name = relative(root, path)
 			if (matches(name, secrets)) {
 				if (!matches(name, secretsAllowed)) found.push(path)
-			} else if (entry.isDirectory() && !NOT_SEARCHED.includes(entry.name)) walk(path)
+			} else if (entry.isDirectory() && !NOT_SEARCHED.includes(entry.name)) {
+				// nobody can say what is in there, so it is closed whole
+				if (entries(path) === null) found.push(path)
+				else walk(path)
+			}
 		}
 	}
 	walk(root)
@@ -54,7 +85,8 @@ const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const WILDCARDS = { '**/': '(.*/)?', '**': '.*', '*': '[^/]*', '?': '[^/]', '{': '(', '}': ')', ',': '|' }
 
 /** for keys that appear while a check runs; those already there are closed by their exact path too */
-function globRegex(root, glob) {
+function globRegex(root, written) {
+	const glob = normal(written)
 	const body = glob
 		.replace(/^\//, '')
 		.split(/(\*\*\/|\*\*|[*?{},]|\[[^\]]*\])/)

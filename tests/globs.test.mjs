@@ -23,6 +23,16 @@ const table = [
 	[true, '.env', '**/*'],
 	[true, '.npmrc', '{.npmrc,.netrc}'],
 	[true, 'a/file.tar', 'a/file{.tar,.zip}'],
+	// a folder is everything in it, however it is written
+	[true, 'db/1.sql', 'db'],
+	[true, 'db/1.sql', 'db/'],
+	[true, 'apps/db/1.sql', 'db/'],
+	[true, 'db/1.sql', './db/**'],
+	[false, 'apps/db/1.sql', './db/**'],
+	[true, 'db/migrations/a/1.sql', 'db/migrations'],
+	[true, 'db/migrations/1.sql', '/db/migrations/'],
+	[false, 'db/migrations.md', 'db/migrations'],
+	[true, 'src/a.ts', './'],
 	// real names
 	[true, 'тести/мій файл.test.ts', '**/*.{test,spec}.*'],
 	[true, 'src/__tests__/helper.ts', '**/__tests__/**'],

@@ -93,6 +93,18 @@ test('what cannot be judged is 2 with a reason, not a stack trace', () => {
 	cannotJudge(harness(none.root, 'verify'), /harness\.config\.json: not found/)
 })
 
+test('the main branch of the remote is the base, whatever its name', () => {
+	const { root, write, git } = project('process.exit(1)')
+	git('update-ref', 'refs/remotes/origin/trunk', 'HEAD')
+	git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk')
+	git('update-ref', '-d', 'refs/remotes/origin/main')
+	write('harness.config.json', config('0'))
+	const r = harness(root, 'verify')
+	assert.equal(r.status, 1, r.stdout + r.stderr)
+	git('update-ref', '-d', 'refs/remotes/origin/trunk')
+	cannotJudge(harness(root, 'verify'), /set-head/)
+})
+
 test('a folder without git or without commits is 2 as well', () => {
 	const dir = mkdtempSync(join(tmpdir(), 'harness-empty-'))
 	try {

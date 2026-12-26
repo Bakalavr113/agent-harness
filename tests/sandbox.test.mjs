@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -48,6 +48,20 @@ test('Linux: no network, a read-only disk, a writable project, and the masks com
 	assert.ok(at('--ro-bind', join(root, 'harness.config.json'), join(root, 'harness.config.json')) > project)
 	assert.ok(at('--bind', join(root, '.git'), join(root, '.git')) > project)
 	assert.equal(at('--ro-bind', '/dev/null', join(root, `${KEY}.example`)), -1)
+})
+
+test('a folder nobody can look into does not stop the checks, it is closed whole', () => {
+	const { root } = makeRepo({ 'data/a.txt': '' })
+	const data = join(root, 'data')
+	chmodSync(data, 0)
+	try {
+		const linux = makeWrap(root, { ...rules, mode: 'auto', platform: 'linux', has: present })(['true'])
+		assert.ok(linux.some((arg, i) => arg === '--tmpfs' && linux[i + 1] === data))
+		const mac = makeWrap(root, { ...rules, mode: 'auto', platform: 'darwin', has: present })(['true'])
+		assert.ok(mac[2].includes(`(subpath ${JSON.stringify(data)}`))
+	} finally {
+		chmodSync(data, 0o755)
+	}
 })
 
 const TOOL = { darwin: 'sandbox-exec', linux: 'bwrap' }[process.platform]

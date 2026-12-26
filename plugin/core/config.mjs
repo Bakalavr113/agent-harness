@@ -52,7 +52,7 @@ function parseCheck(check, i, all) {
 	if (!isText(check.name)) fail(`${at}.name must be a non-empty string`)
 	if (all.findIndex((c) => c?.name === check.name) !== i) fail(`${at}.name "${check.name}" is used twice`)
 	if (!isTextList(check.cmd) || check.cmd.length === 0)
-		fail(`${at}.cmd must be a list of strings, for example ["npm", "test"]`)
+		fail(`${at}.cmd must be a list of strings, for example ["node", "--test"]`)
 	const parsed = { timeoutSec: 120, ...check }
 	if (!isPositiveInt(parsed.timeoutSec)) fail(`${at}.timeoutSec must be a whole number above 0`)
 	// an empty list would skip the check for every change

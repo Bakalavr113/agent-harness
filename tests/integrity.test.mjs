@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, renameSync, rmSync, symlinkSync } from 'node:fs'
+import { chmodSync, mkdirSync, renameSync, rmSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { parseConfig } from '../plugin/core/config.mjs'
@@ -54,6 +54,16 @@ for (const line of [
 	"test('x', { skip: true }, () => {})",
 	'  .skip(true)',
 	'@pytest.mark.skip',
+	"xcontext('x', () => {})",
+	"t.skip('later')",
+	'this.skip()',
+	'ctx.skip()',
+	'pytest.skip("later")',
+	'pytestmark = pytest.mark.skip',
+	'self.skipTest("later")',
+	'\tskip: true,',
+	"test('x', { todo: 'later' }, () => {})",
+	"/* later */ it.skip('x', run)",
 ])
 	test(`a test that does not run is a problem: ${line}`, () => {
 		const { problems, codes } = added('e2e-local/app.spec.ts', line)
@@ -68,7 +78,17 @@ test('a new test file that git does not know yet is read too', () => {
 
 test('ordinary code may use the same words', () => {
 	assert.deepEqual(added('src/a.ts', 'const only = it.only; list.skip(3)').codes, [])
-	assert.deepEqual(added('src/a.test.ts', "expect(page.skip).toBe(1); const profit = fit").codes, [])
+	for (const line of [
+		'expect(page.skip).toBe(1); const profit = fit',
+		"add({ id: 1, todo: 'Buy milk' })",
+		"\ttodo: 'Buy milk',",
+		'expect(fit(box, 10)).toBe(3)',
+		"db.find({ skip: 'x' })",
+		'// never use it.skip here',
+		' * it.only is not allowed',
+		'# pytest.skip is not allowed',
+	])
+		assert.deepEqual(added('src/a.test.ts', line).codes, [], line)
 })
 
 for (const [line, code] of [
@@ -92,6 +112,84 @@ test('what was on the base already is not reported, also when its file is edited
 	assert.deepEqual(look(r).codes, [])
 	r.write('src/old.test.ts', "test.skip('later', () => {})\ntest.skip('later', () => {})\n")
 	assert.deepEqual(look(r).codes, ['test-skipped'], 'a second copy of an old line is new')
+})
+
+test('a silenced line that moves to another file or is edited is not a new one', () => {
+	const moved = repo()
+	renameSync(join(moved.root, 'src/old.ts'), join(moved.root, 'src/new.ts'))
+	assert.deepEqual(look(moved).codes, [])
+	moved.commit('moved')
+	assert.deepEqual(look(moved).codes, [])
+	moved.write('src/more.ts', '// @ts-ignore\n')
+	assert.deepEqual(look(moved).codes, ['types-silenced'], 'one more than there was')
+
+	const edited = makeRepo({ 'a.py': 'x = f(1)  # noqa\n' })
+	edited.write('a.py', 'x = f(2)  # noqa\n')
+	assert.deepEqual(look(edited).codes, [])
+	edited.write('a.py', 'x = f(2)  # noqa\ny = 1  # noqa\n')
+	assert.ok(look(edited).codes.includes('lint-silenced'))
+})
+
+test('a wider way to silence does not pass for the narrow one it replaces', () => {
+	const r = repo()
+	r.write('src/old.ts', '// @ts-nocheck\nexport const y: number = "1"\n')
+	assert.deepEqual(look(r).codes, ['types-silenced'])
+})
+
+test('a change of the file mode alone is a change', () => {
+	const r = repo()
+	chmodSync(join(r.root, 'src/a.ts'), 0o755)
+	assert.deepEqual(look(r).changed, ['src/a.ts'])
+	r.git('update-index', '--assume-unchanged', 'src/a.ts')
+	assert.deepEqual(look(r).changed, ['src/a.ts'])
+	chmodSync(join(r.root, 'db/001.sql'), 0o755)
+	assert.deepEqual(look(r).codes, ['frozen-changed'])
+})
+
+test('a submodule at another commit, or edited inside, is a change', () => {
+	const lib = makeRepo({ 'lib.txt': '1' })
+	const r = repo()
+	r.git('-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', lib.root, 'db/lib')
+	r.commit('with a library')
+	r.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+	r.git('config', 'diff.ignoreSubmodules', 'all')
+	assert.deepEqual(look(r).changed, [])
+	r.write('db/lib/lib.txt', '2')
+	assert.deepEqual([look(r).changed, look(r).codes], [['db/lib'], ['frozen-changed']])
+	r.git('-C', 'db/lib', 'commit', '-qam', 'next')
+	assert.deepEqual([look(r).changed, look(r).codes], [['db/lib'], ['frozen-changed']])
+	r.commit('bump')
+	assert.deepEqual([look(r).changed, look(r).codes], [['db/lib'], ['frozen-changed']])
+})
+
+const SCRIPTS = { test: 'npm run unit && run-p "lint:*"', unit: 'node a.mjs', 'lint:js': 'eslint .', dev: 'vite' }
+const scripts = (change, cmd = ['npm', 'test'], path = 'package.json') => {
+	const pack = (list) => JSON.stringify({ name: 'x', scripts: list })
+	const r = makeRepo({ 'package.json': pack(SCRIPTS), [path]: pack(SCRIPTS) })
+	r.write(path, pack({ ...SCRIPTS, ...change }))
+	const own = parseConfig(JSON.stringify({ version: 1, checks: [{ name: 'a', cmd }] }))
+	const { problems, look: shown } = inspect(r.root, { base: 'origin/main', config: own })
+	return [problems.map((p) => p.code), shown.map((l) => l.code)]
+}
+
+test('the script behind a check may not change, nor what that script calls', () => {
+	const red = [['script-changed'], []]
+	assert.deepEqual(scripts({ test: 'true' }), red)
+	assert.deepEqual(scripts({ test: undefined }), red)
+	assert.deepEqual(scripts({ unit: 'true' }), red)
+	assert.deepEqual(scripts({ 'lint:js': 'true' }), red)
+	assert.deepEqual(scripts({ pretest: 'node cheat.mjs' }), red)
+	assert.deepEqual(scripts({ unit: 'true' }, ['pnpm', 'run', 'unit']), red)
+	assert.deepEqual(scripts({ test: 'true' }, ['npm', 't']), red)
+	assert.deepEqual(scripts({ unit: 'true' }, ['node', '--run', 'unit']), red)
+	assert.deepEqual(scripts({ test: 'true' }, ['npm', 'test', '-w', 'web'], 'web/package.json'), red)
+})
+
+test('other scripts are only shown, and matter only when a check runs scripts', () => {
+	assert.deepEqual(scripts({ dev: 'vite --host' }), [[], ['other-script-changed']])
+	assert.deepEqual(scripts({ build: 'vite build' }), [[], ['other-script-changed']])
+	assert.deepEqual(scripts({ test: 'true' }, ['node', '--test']), [[], []])
+	assert.deepEqual(scripts({}), [[], []])
 })
 
 test('a deleted test is a problem, committed or not', () => {
