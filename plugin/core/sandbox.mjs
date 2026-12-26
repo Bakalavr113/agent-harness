@@ -128,7 +128,7 @@ export function makeWrap(root, { mode, secrets, secretsAllowed = [], platform = 
 	const project = realpathSync(root)
 	const rules = { secrets, secretsAllowed }
 	const refuse = (why) => {
-		throw new SandboxUnavailable(`${why}. To run checks without a sandbox set "sandbox": "none" in harness.config.json`)
+		throw new SandboxUnavailable(`${why}. Only the owner may decide to run checks without it: "sandbox": "none" in harness.config.json`)
 	}
 	if (platform === 'darwin') {
 		if (!works('sandbox-exec'))

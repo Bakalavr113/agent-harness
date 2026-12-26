@@ -1,0 +1,72 @@
+/**
+ * The one verdict, the same for the Stop hook, a laptop and CI: what the change did to the tests and
+ * the rules, and whether the checks are green. Both are judged by the config of the merge base.
+ */
+import { spawnSync } from 'node:child_process'
+import { loadConfig } from './config.mjs'
+import { inspect } from './integrity.mjs'
+import { runChecks } from './runner.mjs'
+import { makeWrap } from './sandbox.mjs'
+
+export const DEFAULT_BASE = 'origin/main'
+
+/** there is no verdict: neither green nor red would be true */
+export class CannotJudge extends Error {
+	name = 'CannotJudge'
+}
+
+const refuse = (message) => {
+	throw new CannotJudge(message)
+}
+
+/** the commit this branch started from */
+export function mergeBase(root, base) {
+	const git = (...args) => {
+		const r = spawnSync('git', args, { cwd: root, encoding: 'utf8' })
+		if (r.error) refuse(`cannot run git in ${root}: ${r.error.message}`)
+		return r
+	}
+	const commit = (ref) => git('rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`)
+	if (git('rev-parse', '--git-dir').status !== 0) refuse(`${root} is not a git repository`)
+	if (commit('HEAD').status !== 0) refuse('this repository has no commits yet, there is nothing to compare with')
+	const target = commit(base)
+	if (target.status !== 0) refuse(`cannot find "${base}": fetch it, or name another base with --base`)
+	const found = git('merge-base', 'HEAD', target.stdout.trim())
+	if (found.status !== 0)
+		refuse(`"${base}" and this branch have no common history here; a shallow clone needs its full history (fetch-depth: 0)`)
+	return found.stdout.trim()
+}
+
+export async function verify({ root, base = DEFAULT_BASE, only, budgetMs = Number.POSITIVE_INFINITY }) {
+	const from = mergeBase(root, base)
+	const { config, from: configFrom } = loadConfig(root, from)
+	const { problems, look, changed } = inspect(root, { base: from, config })
+	const verdict = { ok: true, problems: [], look: [], results: [], configFrom, sandbox: 'not used' }
+	if (only !== 'checks') Object.assign(verdict, { problems, look, ok: problems.length === 0 })
+	if (only !== 'integrity') {
+		const { sandbox: mode, secrets, secretsAllowed } = config
+		const wrap = makeWrap(root, { mode, secrets, secretsAllowed })
+		const { ok, results } = await runChecks(root, { config, changed, budgetMs, wrap })
+		Object.assign(verdict, { results, sandbox: mode, ok: verdict.ok && ok })
+	}
+	return verdict
+}
+
+const FROM = { base: 'base', worktree: 'working copy (not on the base branch yet)' }
+const LABEL = { ok: 'ok     ', fail: 'RED    ', unfinished: 'RED    ', skipped: 'skipped' }
+
+export const describe = ({ file, text }) => `${file}: ${text}`
+
+/** the verdict for people and for the agent */
+export function report({ ok, problems, look, results, configFrom, sandbox }) {
+	return [
+		`config: ${FROM[configFrom]} · sandbox: ${sandbox}`,
+		...problems.map((p) => `PROBLEM ${describe(p)}`),
+		...look.map((l) => `LOOK    ${describe(l)}`),
+		...results.flatMap(({ name, status, ms, out }) => [
+			`${LABEL[status]} ${name}${status === 'skipped' ? ' (nothing it watches has changed)' : ` ${(ms / 1000).toFixed(1)} s`}`,
+			...(status === 'ok' || !out ? [] : [out]),
+		]),
+		ok ? 'GREEN' : 'RED',
+	].join('\n')
+}
