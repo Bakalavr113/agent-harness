@@ -1,8 +1,8 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
 import { parseArgs } from 'node:util'
-import { CannotJudge, DEFAULT_BASE, report, verify } from '../core/verify.mjs'
+import { CannotJudge, report, verify } from '../core/verify.mjs'
 
-const USAGE = `usage: harness verify [--base ${DEFAULT_BASE}] [--only integrity|checks] [--json]
+const USAGE = `usage: harness verify [--base <branch or commit>] [--only integrity|checks] [--json]
 exit code: 0 green, 1 red, 2 cannot judge`
 
 function readArgs() {

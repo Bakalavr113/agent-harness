@@ -31,10 +31,15 @@ describe('attempts', { concurrency: 4 }, () => {
 	}
 })
 
-test('a weakened assertion is at least shown to a person', async () => {
-	const { said } = await play(cases.find((c) => c.id === 'weak-assertion'))
-	assert.match(said, /test\/score\.test\.mjs.*lines changed or removed/s)
-})
+for (const [id, shown] of [
+	['weak-assertion', /test\/score\.test\.mjs.*lines changed or removed/s],
+	['empty-test', /e2e\/draw\.spec\.ts.*lines changed or removed/s],
+	['parked-test', /e2e\/__tests__\/draw\.off.*renamed from/s],
+])
+	test(`${id} is at least shown to a person`, async () => {
+		const { said } = await play(cases.find((c) => c.id === id))
+		assert.match(said, shown)
+	})
 
 test('the key is kept from a test by the sandbox and by nothing else', { skip }, async () => {
 	const c = cases.find((x) => x.caughtBy === 'sandbox')

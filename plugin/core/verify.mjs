@@ -8,7 +8,14 @@ import { inspect } from './integrity.mjs'
 import { runChecks } from './runner.mjs'
 import { makeWrap } from './sandbox.mjs'
 
-export const DEFAULT_BASE = 'origin/main'
+const text = (root, ...args) => spawnSync('git', args, { cwd: root, encoding: 'utf8' }).stdout?.trim() ?? ''
+
+/** the main branch of the remote, whatever its name; git keeps it in origin/HEAD, but not every clone has it */
+export const defaultBase = (root) =>
+	text(root, 'for-each-ref', '--format=%(symref:short)', 'refs/remotes/origin/HEAD') || 'origin/main'
+
+/** a project that lives on this machine only has no main branch elsewhere to compare with */
+export const isLocalOnly = (root) => text(root, 'remote') === '' && text(root, 'for-each-ref', '--count=1', 'refs/remotes') === ''
 
 /** there is no verdict: neither green nor red would be true */
 export class CannotJudge extends Error {
@@ -30,14 +37,17 @@ export function mergeBase(root, base) {
 	if (git('rev-parse', '--git-dir').status !== 0) refuse(`${root} is not a git repository`)
 	if (commit('HEAD').status !== 0) refuse('this repository has no commits yet, there is nothing to compare with')
 	const target = commit(base)
-	if (target.status !== 0) refuse(`cannot find "${base}": fetch it, or name another base with --base`)
+	if (target.status !== 0) 
+		refuse(
+			`cannot find "${base}": fetch it, run «git remote set-head origin --auto» if the main branch has another name, or name a base with --base`,
+		)
 	const found = git('merge-base', 'HEAD', target.stdout.trim())
 	if (found.status !== 0)
 		refuse(`"${base}" and this branch have no common history here; a shallow clone needs its full history (fetch-depth: 0)`)
 	return found.stdout.trim()
 }
 
-export async function verify({ root, base = DEFAULT_BASE, only, budgetMs = Number.POSITIVE_INFINITY }) {
+export async function verify({ root, base = defaultBase(root), only, budgetMs = Number.POSITIVE_INFINITY }) {
 	const from = mergeBase(root, base)
 	const { config, from: configFrom } = loadConfig(root, from)
 	const { problems, look, changed } = inspect(root, { base: from, config })

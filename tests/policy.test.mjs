@@ -25,6 +25,9 @@ const config = parseConfig(
 	}),
 )
 const ctx = { root, config, isTracked: (f) => ['db/001.sql', 'src', 'docs'].includes(f) }
+/** the keys that lie in this project */
+const KEYS = ['.env', '.env.production', 'keys/live.pem']
+ctx.secretFiles = (from) => KEYS.filter((f) => from === '' || f.startsWith(`${from}/`))
 const run = (tool_name, tool_input, cwd = root) => decide({ tool_name, tool_input, cwd }, ctx)
 
 const bash = (command, verdict, code) => ['Bash', { command }, verdict, code]
@@ -43,8 +46,17 @@ const cases = [
 	['Grep', { glob: '**/*', pattern: 'KEY' }, 'deny', 'secret'],
 	['Grep', { glob: '*.ts .env*', pattern: 'KEY' }, 'deny', 'secret'],
 	['Grep', { glob: '**/*', path: '/repo/keys', pattern: 'KEY' }, 'deny', 'secret'],
-	['Glob', { pattern: '.env*' }, 'deny', 'secret'],
-	['Glob', { pattern: '/repo/.env*' }, 'deny', 'secret'],
+	['Grep', { glob: 'keys/*', path: '/repo/keys', pattern: 'KEY' }, 'deny', 'secret'],
+	['Grep', { glob: '*.pem', pattern: 'KEY' }, 'deny', 'secret'],
+	['Grep', { glob: '**/*', path: '/other', pattern: 'KEY' }, 'deny', 'secret'],
+	['Grep', { glob: '*test*', pattern: 'KEY' }, null],
+	// Glob answers with names, never with what is inside
+	['Glob', { pattern: '**/*' }, null],
+	['Glob', { pattern: '*' }, null],
+	['Glob', { pattern: '**/*.test*' }, null],
+	['Glob', { pattern: '**/*local*' }, null],
+	['Glob', { pattern: '.env*' }, null],
+	['Glob', { pattern: '*', path: '/repo/keys' }, null],
 	['Grep', { path: '/repo/src', pattern: 'env', glob: '*.{ts,tsx}' }, null],
 	['Grep', { pattern: '.env' }, null],
 	['Grep', { pattern: 'x', glob: '!*.ts' }, null],
@@ -152,6 +164,12 @@ test('paths are read from the folder the agent is in', () => {
 	assert.equal(run('Edit', { file_path: '001.sql' }, '/repo/db').code, 'frozen')
 	assert.equal(run('Bash', { command: 'echo > 001.sql' }, '/repo/db').code, 'frozen')
 	assert.equal(run('Glob', { pattern: '*' }, '/repo/src'), null)
+})
+
+test('a wide search is stopped only where there is a key to find', () => {
+	const none = { ...ctx, secretFiles: () => [] }
+	for (const glob of ['*', '**/*', '*test*'])
+		assert.equal(decide({ tool_name: 'Grep', tool_input: { glob, pattern: 'x' }, cwd: root }, none), null)
 })
 
 test('deny wins when one command earns both', () => {

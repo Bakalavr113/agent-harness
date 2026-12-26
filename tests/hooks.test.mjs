@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -182,6 +182,7 @@ test('a green record from another place counts for nothing', () => {
 test('what cannot be judged is not green', () => {
 	const { write, stop, git } = project()
 	write('src/state.txt', 'green')
+	git('remote', 'add', 'origin', '/nowhere')
 	git('update-ref', '-d', 'refs/remotes/origin/main')
 	const said = stop()
 	assert.equal(said.decision, 'block')
@@ -238,4 +239,89 @@ test('a journal that cannot be written changes no verdict', () => {
 	assert.match(guard.stderr, /journal/)
 	assert.equal(hook('Stop', {}).out.decision, 'block')
 	rmSync(join(root, '.harness'))
+})
+
+test('a new file mode is checked, though the text is the same', () => {
+	const { root, stop, runs } = project()
+	chmodSync(join(root, 'eslint.config.js'), 0o755)
+	stop()
+	assert.equal(runs(), 1)
+})
+
+test('two versions of a submodule are two states', () => {
+	const lib = makeRepo({ 'lib.txt': '1' })
+	const { stop, runs, git, commit, write } = project()
+	git('-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', lib.root, 'lib')
+	commit('with a library')
+	git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+	for (const [i, text] of ['2', '3'].entries()) {
+		write('lib/lib.txt', text)
+		stop()
+		assert.equal(runs(), i * 2 + 1, 'edited inside')
+		git('-C', 'lib', 'commit', '-qam', text)
+		stop()
+		stop()
+		assert.equal(runs(), i * 2 + 2, 'another commit')
+	}
+})
+
+test('coming back to a state that was green, or to the base, resets the count', () => {
+	for (const good of ['green', 'start']) {
+		const { write, stop } = project()
+		write('src/state.txt', good)
+		stop()
+		write('src/state.txt', 'red')
+		for (let i = 0; i < 3; i++) stop()
+		write('src/state.txt', good)
+		assert.equal(stop(), null)
+		write('src/state.txt', 'red')
+		assert.match(stop().reason ?? 'let go', /attempt 1 of 3/, good)
+	}
+})
+
+test('a harness that breaks down lets go after the same number of attempts', () => {
+	const { root, write, stop } = project()
+	write('closed.txt', 'x')
+	chmodSync(join(root, 'closed.txt'), 0)
+	for (const attempt of [1, 2, 3]) assert.match(stop().reason, new RegExp(`attempt ${attempt} of 3`))
+	const last = stop()
+	assert.equal(last.decision, undefined)
+	assert.match(last.systemMessage, /EACCES/)
+})
+
+test('the main branch may have another name', () => {
+	const { root, write, stop, guard, git } = project({ rules: ['eslint.config.js'] })
+	git('remote', 'add', 'origin', '/nowhere')
+	git('update-ref', 'refs/remotes/origin/master', 'HEAD')
+	git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/master')
+	git('update-ref', '-d', 'refs/remotes/origin/main')
+	assert.equal(stop(), null)
+	write('src/state.txt', 'red')
+	assert.match(stop().reason, /1:6 is shown as 6:1/)
+	write('harness.config.json', config())
+	assert.equal(guard('Edit', { file_path: join(root, 'eslint.config.js') }).permissionDecision, 'ask')
+})
+
+test('a project without a remote is judged by its last commit, and the person is told once', () => {
+	const { write, stop, git } = project()
+	git('update-ref', '-d', 'refs/remotes/origin/main')
+	const first = stop()
+	assert.equal(first.decision, undefined)
+	assert.match(first.systemMessage, /no remote/)
+	assert.equal(stop(), null)
+	write('src/state.txt', 'red')
+	assert.match(stop().reason, /1:6 is shown as 6:1/)
+	write('src/state.txt', 'green')
+	assert.equal(stop(), null)
+})
+
+test('a wide Grep is denied only while there is a key for it to read', () => {
+	const { root, write, guard } = project()
+	const grep = (glob, path) => guard('Grep', { pattern: 'x', glob, path })
+	assert.equal(grep('*'), null)
+	write(`apps/web/${KEY}.prod`, 'FAKE=1')
+	assert.equal(grep('*').permissionDecision, 'deny')
+	assert.equal(grep('*.prod').permissionDecision, 'deny')
+	assert.equal(grep('*', join(root, 'src')), null)
+	assert.equal(grep('*.js'), null)
 })

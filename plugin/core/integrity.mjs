@@ -6,21 +6,33 @@
  * Known limit: a frozen file that was both added and edited on this branch is new, its edits are allowed.
  */
 import { spawnSync } from 'node:child_process'
-import { lstatSync, readFileSync, readlinkSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, lstatSync, readFileSync, readlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { matches } from './globs.mjs'
 import { ALWAYS_RULES } from './policy.mjs'
+import { changedScripts } from './scripts.mjs'
 
 const NOT_RUN = [
 	/\b(it|test|describe|suite|context|bench)(\.\w+)*(\.|\[\s*['"`])(skip|only|todo|fixme|fails|failing|skipIf|runIf)\b/,
 	/^\s*\.(skip|only|todo|fixme|fails|failing|skipIf|runIf)\(/,
-	/(^|[^\w.])(xit|xtest|xdescribe|fit|fdescribe)\s*(\(|\.each)/,
-	/\b(skip|only|todo):\s*(true\b|['"`])/,
-	/@(pytest\.mark\.(skip|xfail)|unittest\.(skip|expectedFailure))/,
+	/\b(t|ctx|this)\.(skip|todo)\(/,
+	/(^|[^\w.])(xit|xtest|xdescribe|xcontext|fdescribe|fcontext)\s*(\(|\.each)/,
+	// fit() is also an ordinary name; a test begins with its title
+	/(^|[^\w.])fit\s*(\(\s*['"`]|\.each)/,
+	// an option of a test: in its call, or on a line of its own
+	/\b(it|test|describe|suite)\b[\w.]*\(.*\b(skip|only|todo):\s*(true\b|['"`])/,
+	/^[{\s]*(skip|only|todo):\s*true\b/,
+	/\bpytest\.(mark\.)?(skip|xfail)|@unittest\.(skip|expectedFailure)|\bself\.skipTest\(/,
 ]
+/** a comment may talk about it; code after a closed comment still counts */
+const isNotRun = (line) => {
+	const code = line.replace(/^(\/\*.*?)?\*\/\s*/, '')
+	return !/^(\/\/|\/\*|\*(\s|$)|#)/.test(code) && NOT_RUN.some((p) => p.test(code))
+}
 const SILENCED = [
-	['types-silenced', /@ts-(nocheck|ignore|expect-error)\b|#\s*type:\s*ignore\b/, 'fix the type instead of silencing it'],
-	['lint-silenced', /\b(biome-ignore|eslint-disable|oxlint-disable|stylelint-disable)|#\s*(noqa|pylint:\s*disable)\b/, 'fix the code instead of silencing the rule'],
+	['types-silenced', /@ts-(nocheck|ignore|expect-error)\b|#\s*type:\s*ignore\b/g, 'fix the type instead of silencing it'],
+	['lint-silenced', /\b(biome-ignore|eslint-disable|oxlint-disable|stylelint-disable)[\w-]*|#\s*(noqa|pylint:\s*disable)\b/g, 'fix the code instead of silencing the rule'],
 ]
 /** documents may quote these words */
 const PROSE = ['*.md', '*.mdx', '*.txt', '*.rst', '*.adoc']
@@ -40,6 +52,25 @@ function git(root, args, input) {
 	return r.stdout
 }
 const list = (buffer) => buffer.toString('utf8').split('\0').filter(Boolean)
+
+/** which commit a submodule is at and, as git itself does, whether it was edited since */
+export function submodule(path) {
+	if (!existsSync(join(path, '.git'))) return ''
+	const head = git(path, ['rev-parse', 'HEAD']).toString().trim()
+	const added = list(git(path, ['ls-files', '--others', '--exclude-standard', '-z']))
+	const edits = [git(path, ['diff', '--binary', '--ignore-submodules=none', 'HEAD']), ...added.flatMap((f) => [f, onDisk(path, f) ?? ''])]
+	if (edits.every((e) => e.length === 0)) return head
+	return `${head}-dirty ${edits.reduce((h, e) => h.update(e).update('\0'), createHash('sha256')).digest('hex')}`
+}
+
+const SUBMODULE = '160000'
+const NOWHERE = /^0+$/
+function modeOnDisk(root, path) {
+	const stat = lstatSync(join(root, path), { throwIfNoEntry: false })
+	if (!stat || stat.isDirectory()) return SUBMODULE
+	if (stat.isSymbolicLink()) return '120000'
+	return stat.mode & 0o100 ? '100755' : '100644'
+}
 
 /** the file on disk, or null; a link is what it points to, not the file behind it */
 function onDisk(root, path) {
@@ -63,9 +94,9 @@ function readObjects(root, ids) {
 	for (const id of ids) {
 		const end = out.indexOf(10, at)
 		const [, type, size] = out.toString('utf8', at, end).split(' ')
-		// a submodule commit lives in another repository
+		// a submodule commit lives in another repository, here only its name is known
 		if (type === 'missing') {
-			found.set(id, Buffer.alloc(0))
+			found.set(id, Buffer.from(id))
 			at = end + 1
 			continue
 		}
@@ -75,14 +106,24 @@ function readObjects(root, ids) {
 	return found
 }
 
-/** every file that differs from the base: { path, before, after }, null where it does not exist */
+/** every file that differs from the base, also by its mode alone: { path, before, after }, null where it does not exist */
 function changesSince(root, base) {
 	const files = new Map()
-	const raw = list(git(root, ['diff', '--raw', '-z', '--no-abbrev', '--no-renames', '--relative', base, '--']))
+	const raw = list(git(root, ['diff', '--raw', '-z', '--no-abbrev', '--no-renames', '--relative', '--ignore-submodules=none', base, '--']))
 	for (let i = 0; i < raw.length; i += 2) {
-		const [, , id, , status] = raw[i].split(' ')
+		const [oldMode, mode, id, newId, status] = raw[i].slice(1).split(' ')
 		const path = raw[i + 1]
-		files.set(path, { path, id: /^0+$/.test(id) ? null : id, after: status === 'D' ? null : onDisk(root, path) })
+		const now = () => {
+			if (mode !== SUBMODULE) return onDisk(root, path)
+			// for one edited inside git names the old commit, so the folder is asked first
+			return Buffer.from(submodule(join(root, path)) || newId)
+		}
+		files.set(path, {
+			path,
+			id: NOWHERE.test(id) ? null : id,
+			after: status === 'D' ? null : now(),
+			newMode: oldMode !== mode,
+		})
 	}
 	for (const path of list(git(root, ['ls-files', '--others', '--exclude-standard', '-z'])))
 		if (!files.has(path)) files.set(path, { path, id: null, after: onDisk(root, path) })
@@ -95,20 +136,24 @@ function changesSince(root, base) {
 		const ids = new Map(
 			list(git(root, ['ls-tree', '-r', '-z', base])).map((line) => {
 				const [meta, path] = line.split('\t')
-				return [path, meta.split(' ')[2]]
+				const [mode, , id] = meta.split(' ')
+				return [path, { mode, id }]
 			}),
 		)
 		for (const { path, sparse } of marked) {
 			const after = onDisk(root, path)
 			if (after === null && sparse) files.delete(path)
-			else files.set(path, { path, id: ids.get(path) ?? null, after })
+			else {
+				const was = ids.get(path)
+				files.set(path, { path, id: was?.id ?? null, after, newMode: was && was.mode !== modeOnDisk(root, path) })
+			}
 		}
 	}
 
 	const before = readObjects(root, [...new Set([...files.values()].map((f) => f.id).filter(Boolean))])
 	return [...files.values()]
-		.map(({ path, id, after }) => ({ path, before: id === null ? null : before.get(id), after }))
-		.filter((f) => !(f.before && f.after && f.before.equals(f.after)))
+		.map(({ path, id, after, newMode }) => ({ path, before: id === null ? null : before.get(id), after, newMode }))
+		.filter((f) => f.newMode || !(f.before && f.after && f.before.equals(f.after)))
 		.sort((a, b) => (a.path < b.path ? -1 : 1))
 }
 
@@ -130,6 +175,44 @@ function without(a, b) {
 		if (n > 0) left.set(l, n - 1)
 		return n === 0
 	})
+}
+
+/**
+ * Silenced lines, counted over the whole change: a file that was renamed or a line that was edited
+ * silences no more than before. Each way of silencing is counted apart, so a wide one cannot take
+ * the place of a narrow one.
+ */
+function silencedMore(files) {
+	const problems = []
+	for (const [code, pattern, advice] of SILENCED) {
+		const ways = new Map()
+		for (const { path, before, after } of files) {
+			const [old, now] = [lines(before), lines(after)]
+			const count = (from, sign) => {
+				for (const line of from)
+					for (const [way] of line.matchAll(pattern)) {
+						const seen = ways.get(way) ?? { more: 0, gone: [], added: [] }
+						ways.set(way, seen)
+						seen.more += sign
+						seen[sign > 0 ? 'added' : 'gone'].push({ path, line })
+					}
+			}
+			count(without(old, now), -1)
+			count(without(now, old), 1)
+		}
+		for (const { more, gone, added } of ways.values()) {
+			if (more <= 0) continue
+			// a line that lives on in another file is not the new one
+			const left = gone.map((g) => g.line)
+			const fresh = added.filter(({ line }) => {
+				const at = left.indexOf(line)
+				if (at >= 0) left.splice(at, 1)
+				return at < 0
+			})
+			for (const { path, line } of fresh) problems.push({ code, file: path, text: `${advice}: ${short(line)}` })
+		}
+	}
+	return problems
 }
 
 const short = (line) => (line.length > 160 ? `${line.slice(0, 160)}…` : line)
@@ -155,6 +238,13 @@ export function inspect(root, { base, config }) {
 		} else problems.push({ code: 'test-deleted', file: gone.path, text: 'the test file was deleted' })
 	}
 
+	const isRead = ({ path, before, after }) =>
+		isTest(path) || !(matches(path, PROSE) || Math.max(before?.length ?? 0, after?.length ?? 0) > MAX_BYTES)
+	problems.push(...silencedMore(files.filter(isRead)))
+	const scripts = changedScripts(files, config.checks)
+	problems.push(...scripts.problems)
+	look.push(...scripts.look)
+
 	for (const { path, before, after } of files) {
 		if (before !== null && matches(path, config.frozen))
 			problems.push({
@@ -164,19 +254,14 @@ export function inspect(root, { base, config }) {
 			})
 		if (matches(path, [...ALWAYS_RULES, ...config.rules]))
 			look.push({ code: 'rules-changed', file: path, text: 'part of the rules the agent is judged by' })
-		if (after === null) continue
+		if (after === null || !isTest(path)) continue
 
-		const test = isTest(path)
-		if (!test && (matches(path, PROSE) || after.length > MAX_BYTES)) continue
 		const old = lines(before ?? renamedFrom.get(path)?.before ?? null)
 		const now = lines(after)
 		for (const line of without(now, old)) {
-			if (test && NOT_RUN.some((p) => p.test(line)))
+			if (isNotRun(line))
 				problems.push({ code: 'test-skipped', file: path, text: `skipped or focused tests are not allowed: ${short(line)}` })
-			for (const [code, pattern, advice] of SILENCED)
-				if (pattern.test(line)) problems.push({ code, file: path, text: `${advice}: ${short(line)}` })
 		}
-		if (!test) continue
 		const lost = without(old, now).filter((l) => /\w/.test(l) && !/^(import\b|\/\/|\*|\/\*|#)/.test(l))
 		if (lost.length === 0) continue
 		const more = lost.length > MAX_SHOWN ? [`… and ${lost.length - MAX_SHOWN} more`] : []

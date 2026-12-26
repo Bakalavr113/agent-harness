@@ -7,11 +7,11 @@
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { ConfigError, loadConfig } from '../core/config.mjs'
+import { CONFIG_FILE, ConfigError, loadConfig } from '../core/config.mjs'
 import { record } from '../core/events.mjs'
-import { inspect } from '../core/integrity.mjs'
+import { inspect, submodule } from '../core/integrity.mjs'
 import { SandboxUnavailable } from '../core/sandbox.mjs'
-import { CannotJudge, DEFAULT_BASE, describe, mergeBase, report, verify } from '../core/verify.mjs'
+import { CannotJudge, defaultBase, describe, isLocalOnly, mergeBase, report, verify } from '../core/verify.mjs'
 
 /** a longer hook answer is cut by Claude Code itself, at a place we do not choose */
 const MAX_REPORT = 9000
@@ -25,7 +25,9 @@ function contents(path) {
 	const stat = lstatSync(path, { throwIfNoEntry: false })
 	if (!stat) return 'deleted'
 	if (stat.isSymbolicLink()) return `link ${readlinkSync(path)}`
-	return stat.isFile() ? sha(String(stat.mode), readFileSync(path)) : 'folder'
+	if (stat.isFile()) return sha(String(stat.mode), readFileSync(path))
+	// git names another repository that lies here with a slash at the end; it is not part of the project
+	return stat.isDirectory() && !path.endsWith('/') ? `submodule ${submodule(path)}` : 'folder'
 }
 
 /** kept in the plugin's own data: the project and the temporary folder are open to the agent */
@@ -40,12 +42,17 @@ function memory(root, session) {
 			set: (value) => writeFileSync(path, String(value)),
 		}
 	}
-	return { green: cell('green', root), shown: cell('shown', root), blocks: cell('blocks', root, session) }
+	return {
+		green: cell('green', root),
+		shown: cell('shown', root),
+		local: cell('local', root),
+		blocks: cell('blocks', root, session),
+	}
 }
 
 /** what the verdict depends on, or null when the branch changes nothing */
-function stateOf(root) {
-	const base = mergeBase(root, DEFAULT_BASE)
+function stateOf(root, against) {
+	const base = mergeBase(root, against)
 	const { config } = loadConfig(root, base)
 	const { changed } = inspect(root, { base, config })
 	const state = sha(base, JSON.stringify(config), ...changed.flatMap((p) => [p, contents(join(root, p))]))
@@ -60,12 +67,15 @@ function newsIn(root, look, shown) {
 	return look.filter((l) => before[`${l.code} ${l.file}`] !== now[`${l.code} ${l.file}`])
 }
 
-async function judge(root, started, green) {
+async function judge(root, started, base, { green, blocks }) {
 	try {
-		const { config, state } = stateOf(root)
-		if (state === null || green.get() === state) return null
+		const { config, state } = stateOf(root, base)
+		if (state === null || green.get() === state) {
+			blocks.set(0)
+			return null
+		}
 		const budgetMs = config.stopBudgetSec * 1000 - (performance.now() - started)
-		const verdict = await verify({ root, budgetMs })
+		const verdict = await verify({ root, base, budgetMs })
 		const bad = verdict.results.find((r) => r.status === 'unfinished' || r.status === 'fail')
 		return {
 			...verdict,
@@ -77,8 +87,9 @@ async function judge(root, started, green) {
 	} catch (e) {
 		if (e instanceof ConfigError && e.missing) return null
 		const expected = [ConfigError, CannotJudge, SandboxUnavailable].some((kind) => e instanceof kind)
-		if (!expected && !e.message.startsWith('git ')) throw e
-		return { ok: false, look: [], maxBlocks: DEFAULT_BLOCKS, code: 'cannot-judge', text: `cannot judge: ${e.message}` }
+		// a failure of the harness itself is red too, and counted: the agent cannot repair it for ever
+		const code = expected || e.message.startsWith('git ') ? 'cannot-judge' : 'harness-failed'
+		return { ok: false, look: [], maxBlocks: DEFAULT_BLOCKS, code, text: `cannot judge: ${e.message}` }
 	}
 }
 
@@ -108,17 +119,32 @@ function answer(root, result, { green, shown, blocks }) {
 	return { verdict: 'red', out: { decision: 'block', reason: clip(reason) } }
 }
 
+const LOCAL_ONLY =
+	'harness: this project has no remote, so work is compared with the last commit, and what is already committed is not judged.'
+
+/** said once, so that a person knows what the verdict is worth */
+function noteOnce({ local }) {
+	if (local.get()) return null
+	local.set('said')
+	return LOCAL_ONLY
+}
+
 try {
 	const started = performance.now()
 	const event = JSON.parse(readFileSync(0, 'utf8'))
 	const root = process.env.CLAUDE_PROJECT_DIR ?? event.cwd
 	const kept = memory(root, event.session_id)
-	const result = await judge(root, started, kept.green)
+	const isLocal = existsSync(join(root, CONFIG_FILE)) && isLocalOnly(root)
+	const result = await judge(root, started, isLocal ? 'HEAD' : defaultBase(root), kept)
+	const note = isLocal ? noteOnce(kept) : null
+	let said = {}
 	if (result) {
 		const { verdict, out } = answer(root, result, kept)
 		record(root, { session: event.session_id, kind: 'stop', verdict, code: result.code, ms: performance.now() - started })
-		if (out) console.log(JSON.stringify(out))
+		said = out || {}
 	}
+	if (note) said.systemMessage = [note, said.systemMessage].filter(Boolean).join('\n')
+	if (Object.keys(said).length > 0) console.log(JSON.stringify(said))
 } catch (e) {
 	console.error(`harness: the check before «done» failed: ${e.message}`)
 	process.exitCode = 2 // Claude Code keeps the agent working and shows it this message

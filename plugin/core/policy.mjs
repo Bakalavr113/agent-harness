@@ -6,7 +6,7 @@
 import { homedir } from 'node:os'
 import { isAbsolute, matchesGlob, relative, resolve } from 'node:path'
 import { CONFIG_FILE } from './config.mjs'
-import { matches } from './globs.mjs'
+import { matches, normal } from './globs.mjs'
 
 /** what judges the agent is always a person's call, whatever the project lists */
 export const ALWAYS_RULES = [`/${CONFIG_FILE}`, '.claude/**', '.github/**']
@@ -36,13 +36,14 @@ const isPattern = (word) => /[*?[]/.test(word)
 /** names a secret glob stands for, to see whether a wider pattern would reach them */
 const samples = (globs) =>
 	globs.flatMap((g) =>
-		['production', 'development', 'local', 'staging', 'test'].map((s) => g.replace(/^\//, '').replace(/\*+/g, s)),
+		['production', 'development', 'local', 'staging', 'test'].map((s) => normal(g).replace(/^\//, '').replace(/\*+/g, s)),
 	)
 
 /** a file in one of Claude Code's own worktrees is the same project file */
 const inWorktree = /^\.claude\/worktrees\/[^/]+\//
 
-export function decide(event, { root, config, isTracked }) {
+/** `isTracked(path)` and `secretFiles(folder)` look at the disk, so the caller brings them */
+export function decide(event, { root, config, isTracked, secretFiles }) {
 	const { tool_name: tool = '', tool_input, cwd = root } = event
 	const input = tool_input ?? {}
 	const found = []
@@ -74,7 +75,8 @@ export function decide(event, { root, config, isTracked }) {
 		addRules(config.commands, cmd, 'config-command')
 	} else {
 		if (rel !== null && isSecret(rel)) secret(rel)
-		if (tool === 'Grep' || tool === 'Glob') search(tool === 'Grep' ? input.glob : input.pattern)
+		// Glob answers with names only, and a name is not a key
+		if (tool === 'Grep') search(input.glob)
 		if (rel !== null && !isMcp && !READ_ONLY.includes(tool)) {
 			if (isFrozen(rel) && isTracked(rel))
 				add('deny', 'frozen', `${rel} is already in use and must not change. Add a new file instead.`)
@@ -121,21 +123,20 @@ export function decide(event, { root, config, isTracked }) {
 		return target === '.git' || (!target.includes('/') && isTracked(target))
 	}
 
-	/** a glob in a search also reaches ignored and hidden files */
+	/** with a glob Grep also reads ignored and hidden files, so it is stopped where it would meet a key */
 	function search(glob) {
 		if (typeof glob !== 'string') return
 		const from = rel ?? fromRoot('.')
-		const above = from === '' || from.startsWith('..')
-		const names = samples(config.secrets)
-			.filter((s) => !isIn(s, config.secretsAllowed))
-			.filter((s) => above || s.startsWith(`${from}/`))
-			.map((s) => (above ? s : s.slice(from.length + 1)))
+		// a folder outside the project may be the whole disk: there the names are guessed, not looked up
+		const names = from.startsWith('..')
+			? samples(config.secrets).filter((s) => !isIn(s, config.secretsAllowed))
+			: secretFiles(from).flatMap((f) => [f, relative(from, f)])
 		const globs = glob
 			.replaceAll(`${root}/`, '')
 			.split(/\s+/)
 			.flatMap((g) => (g.includes('{') ? [g] : g.split(',')))
 			.filter((g) => g && !g.startsWith('!'))
 		const hit = globs.find((g) => names.some((n) => matches(n, [g])))
-		if (hit) secret(`A file matched by ${hit}`)
+		if (hit) add('deny', 'secret', `${hit} also matches a file that holds keys. Name the kind of files you need, for example *.ts, or the folder.`)
 	}
 }
