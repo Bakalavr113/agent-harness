@@ -1,0 +1,12 @@
+{
+	"name": "agent-harness",
+	"description": "A harness for coding agents: a guard before actions, a verdict before «done», the same verdict in CI.",
+	"owner": { "name": "StasReeco" },
+	"plugins": [
+		{
+			"name": "agent-harness",
+			"source": "./plugin",
+			"description": "Stops actions that cannot be undone and accepts «done» only when the project's own checks are green."
+		}
+	]
+}

@@ -1,0 +1,64 @@
+#!/usr/bin/env node
+/** PreToolUse: one tool call against the rules of the project. Silence means «go on». */
+import { spawnSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { CONFIG_FILE, ConfigError, loadConfig } from '../core/config.mjs'
+import { record } from '../core/events.mjs'
+import { decide } from '../core/policy.mjs'
+import { CannotJudge, DEFAULT_BASE, mergeBase } from '../core/verify.mjs'
+
+/** the base where there is one; a project without a remote is guarded by its working copy */
+function baseOrNone(root) {
+	try {
+		return mergeBase(root, DEFAULT_BASE)
+	} catch (e) {
+		if (e instanceof CannotJudge) return undefined
+		throw e
+	}
+}
+
+function onBrokenConfig(event, root, message) {
+	const path = event.tool_input?.file_path
+	if (typeof path === 'string' && resolve(event.cwd ?? root, path) === resolve(root, CONFIG_FILE)) {
+		if (event.tool_name === 'Read') return null
+		if (['Edit', 'Write'].includes(event.tool_name))
+			return { verdict: 'ask', code: 'rules', reason: `${CONFIG_FILE} is part of the rules the agent is judged by.` }
+	}
+	return { verdict: 'deny', code: 'config', reason: `${message}. Until it is repaired nothing else is allowed.` }
+}
+
+function judge(event, root) {
+	try {
+		const { config } = loadConfig(root, baseOrNone(root))
+		const isTracked = (rel) =>
+			spawnSync('git', ['ls-files', '--error-unmatch', '--', rel], { cwd: root, stdio: 'ignore' }).status === 0
+		return decide(event, { root, config, isTracked })
+	} catch (e) {
+		if (!(e instanceof ConfigError)) throw e
+		return e.missing ? null : onBrokenConfig(event, root, e.message)
+	}
+}
+
+try {
+	const started = performance.now()
+	const event = JSON.parse(readFileSync(0, 'utf8'))
+	const root = process.env.CLAUDE_PROJECT_DIR ?? event.cwd
+	const found = judge(event, root)
+	if (found) {
+		const { verdict, code, reason } = found
+		record(root, { session: event.session_id, kind: 'guard', verdict, code, ms: performance.now() - started })
+		console.log(
+			JSON.stringify({
+				hookSpecificOutput: {
+					hookEventName: 'PreToolUse',
+					permissionDecision: verdict,
+					permissionDecisionReason: reason,
+				},
+			}),
+		)
+	}
+} catch (e) {
+	console.error(`harness: the guard failed, so the action is blocked: ${e.message}`)
+	process.exitCode = 2 // Claude Code blocks the call
+}

@@ -1,0 +1,31 @@
+{
+	"hooks": {
+		"PreToolUse": [
+			{
+				"matcher": "*",
+				"hooks": [
+					{
+						"type": "command",
+						"command": "node",
+						"args": ["--disable-warning=ExperimentalWarning", "${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs"],
+						"timeout": 10,
+						"onFailure": "block"
+					}
+				]
+			}
+		],
+		"Stop": [
+			{
+				"hooks": [
+					{
+						"type": "command",
+						"command": "node",
+						"args": ["--disable-warning=ExperimentalWarning", "${CLAUDE_PLUGIN_ROOT}/hooks/stop.mjs"],
+						"timeout": 240,
+						"statusMessage": "Checking the work before «done»"
+					}
+				]
+			}
+		]
+	}
+}

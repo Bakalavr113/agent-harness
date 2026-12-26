@@ -13,6 +13,8 @@ const MAX_STOP_BUDGET_SEC = 220
 
 export class ConfigError extends Error {
 	name = 'ConfigError'
+	/** true when the project has no config at all, so it never asked for the harness */
+	missing = false
 }
 
 const fail = (message) => {
@@ -126,6 +128,6 @@ export function loadConfig(root, ref) {
 	const onBase = ref === undefined ? null : readAt(root, ref)
 	if (onBase !== null) return { config: parseConfig(onBase), from: 'base' }
 	const path = join(root, CONFIG_FILE)
-	if (!existsSync(path)) fail('not found')
+	if (!existsSync(path)) throw Object.assign(new ConfigError(`${CONFIG_FILE}: not found`), { missing: true })
 	return { config: parseConfig(readFileSync(path, 'utf8')), from: 'worktree' }
 }
