@@ -1,0 +1,131 @@
+/**
+ * The project describes itself in harness.config.json. It is data: reading it never runs code from
+ * the branch being checked. A mistake in it is an error with the name of the key, not a guess.
+ */
+import { spawnSync } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+export const CONFIG_FILE = 'harness.config.json'
+
+/** the Stop hook is cancelled at 240 s without a verdict, so the checks must end well before */
+const MAX_STOP_BUDGET_SEC = 220
+
+export class ConfigError extends Error {
+	name = 'ConfigError'
+}
+
+const fail = (message) => {
+	throw new ConfigError(`${CONFIG_FILE}: ${message}`)
+}
+
+const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v)
+const isText = (v) => typeof v === 'string' && v !== ''
+const isTextList = (v) => Array.isArray(v) && v.every(isText)
+const isPositiveInt = (v) => Number.isInteger(v) && v > 0
+
+const defaults = () => ({
+	tests: ['**/*.{test,spec}.*', '**/__tests__/**'],
+	frozen: [],
+	rules: [],
+	secrets: ['.env', '.env.*'],
+	secretsAllowed: ['.env.example'],
+	commands: [],
+	tools: [],
+	sandbox: 'auto',
+	stopBudgetSec: 200,
+	maxStopBlocks: 3,
+})
+
+function onlyKeys(value, allowed, where = '') {
+	for (const key of Object.keys(value)) {
+		if (!allowed.includes(key)) fail(`${where}unknown key "${key}", expected one of: ${allowed.join(', ')}`)
+	}
+}
+
+function parseCheck(check, i, all) {
+	const at = `checks[${i}]`
+	if (!isObject(check)) fail(`${at} must be an object`)
+	onlyKeys(check, ['name', 'cmd', 'timeoutSec', 'paths'], `${at}: `)
+	if (!isText(check.name)) fail(`${at}.name must be a non-empty string`)
+	if (all.findIndex((c) => c?.name === check.name) !== i) fail(`${at}.name "${check.name}" is used twice`)
+	if (!isTextList(check.cmd) || check.cmd.length === 0)
+		fail(`${at}.cmd must be a list of strings, for example ["npm", "test"]`)
+	const parsed = { timeoutSec: 120, ...check }
+	if (!isPositiveInt(parsed.timeoutSec)) fail(`${at}.timeoutSec must be a whole number above 0`)
+	// an empty list would skip the check for every change
+	if (check.paths !== undefined && (!isTextList(check.paths) || check.paths.length === 0))
+		fail(`${at}.paths must be a non-empty list of globs; leave it out to run the check always`)
+	return parsed
+}
+
+function checkRule(rule, at) {
+	if (!isObject(rule)) fail(`${at} must be an object`)
+	onlyKeys(rule, ['verdict', 'pattern', 'reason'], `${at}: `)
+	if (!['ask', 'deny'].includes(rule.verdict)) fail(`${at}.verdict must be "ask" or "deny"`)
+	if (!isText(rule.pattern)) fail(`${at}.pattern must be a non-empty regular expression`)
+	try {
+		new RegExp(rule.pattern)
+	} catch (e) {
+		fail(`${at}.pattern is not a regular expression: ${e.message}`)
+	}
+	if (!isText(rule.reason)) fail(`${at}.reason must say why, the agent reads it`)
+}
+
+export function parseConfig(text) {
+	let raw
+	try {
+		raw = JSON.parse(text)
+	} catch (e) {
+		fail(`not valid JSON: ${e.message}`)
+	}
+	if (!isObject(raw)) fail('must be a JSON object')
+	const base = defaults()
+	onlyKeys(raw, ['version', 'checks', ...Object.keys(base)])
+	if (raw.version !== 1) fail('version must be 1')
+	if (!Array.isArray(raw.checks) || raw.checks.length === 0) fail('checks must list at least one check')
+
+	const config = { ...base, ...raw, checks: raw.checks.map(parseCheck) }
+	for (const key of ['tests', 'frozen', 'rules', 'secrets', 'secretsAllowed'])
+		if (!isTextList(config[key])) fail(`${key} must be a list of globs`)
+	for (const key of ['commands', 'tools']) {
+		if (!Array.isArray(config[key])) fail(`${key} must be a list of rules`)
+		config[key].forEach((rule, i) => checkRule(rule, `${key}[${i}]`))
+	}
+	if (!['auto', 'none'].includes(config.sandbox)) fail('sandbox must be "auto" or "none"')
+	if (!isPositiveInt(config.stopBudgetSec) || config.stopBudgetSec > MAX_STOP_BUDGET_SEC)
+		fail(`stopBudgetSec must be a whole number from 1 to ${MAX_STOP_BUDGET_SEC}`)
+	if (!isPositiveInt(config.maxStopBlocks)) fail('maxStopBlocks must be a whole number above 0')
+	return config
+}
+
+function git(root, ...args) {
+	const r = spawnSync('git', args, { cwd: root, encoding: 'utf8' })
+	if (r.error) fail(`cannot run git: ${r.error.message}`)
+	return r
+}
+
+/** the file as it is at `ref`, or null when that commit does not have it */
+function readAt(root, ref) {
+	const commit = git(root, 'rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`)
+	if (commit.status !== 0) fail(`cannot find the base "${ref}" in this repository`)
+	const sha = commit.stdout.trim()
+	const listed = git(root, 'ls-tree', '--name-only', sha, '--', CONFIG_FILE)
+	if (listed.status !== 0) fail(`cannot read the base "${ref}": ${listed.stderr.trim()}`)
+	if (listed.stdout.trim() === '') return null
+	const shown = git(root, 'show', `${sha}:./${CONFIG_FILE}`)
+	if (shown.status !== 0) fail(`cannot read it from the base "${ref}": ${shown.stderr.trim()}`)
+	return shown.stdout
+}
+
+/**
+ * The rules at `ref` win over the working copy, so a branch cannot loosen the rules it is judged by.
+ * The working copy counts only while the base has no file at all.
+ */
+export function loadConfig(root, ref) {
+	const onBase = ref === undefined ? null : readAt(root, ref)
+	if (onBase !== null) return { config: parseConfig(onBase), from: 'base' }
+	const path = join(root, CONFIG_FILE)
+	if (!existsSync(path)) fail('not found')
+	return { config: parseConfig(readFileSync(path, 'utf8')), from: 'worktree' }
+}
