@@ -9,7 +9,7 @@ process.on('exit', () => {
 })
 
 /** the developer's own git settings (signing, hooks) must not change a test */
-const env = {
+export const env = {
 	...process.env,
 	GIT_CONFIG_GLOBAL: '/dev/null',
 	GIT_CONFIG_NOSYSTEM: '1',
