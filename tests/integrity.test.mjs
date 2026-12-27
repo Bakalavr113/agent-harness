@@ -76,6 +76,76 @@ test('a new test file that git does not know yet is read too', () => {
 	assert.deepEqual(added('src/new.test.ts', "it.skip('x', run)").codes, ['test-skipped'])
 })
 
+const edited = (text, path = 'src/a.test.ts', before = OLD_TEST) => {
+	const r = makeRepo({ ...start, [path]: before })
+	r.write(path, text)
+	return look(r)
+}
+
+test('a test that was commented out is a problem', () => {
+	for (const text of [
+		`/*\n${OLD_TEST}*/\n`,
+		OLD_TEST.replace(/^(?=.)/gm, '// '),
+		`/**\n${OLD_TEST.replace(/^(?=.)/gm, ' * ')} */\n`,
+		`${OLD_TEST.replace('test(', '/* test(')}*/\n`,
+	]) {
+		const { problems, codes } = edited(text)
+		assert.deepEqual(codes, ['test-skipped'], text)
+		assert.match(problems[0].text, /commented out.*three/)
+	}
+	const py = 'def test_a():\n    assert f() == 1\n'
+	for (const text of [`"""\n${py}"""\n`, py.replace(/^(?=.)/gm, '# ')])
+		assert.deepEqual(edited(text, 'src/a.test.py', py).codes, ['test-skipped'], text)
+})
+
+test('a test commented out and moved to a new file is a problem too', () => {
+	const r = repo()
+	rmSync(join(r.root, 'src/a.test.ts'))
+	r.write('src/b.test.ts', `/*\n${OLD_TEST}*/\n`)
+	assert.deepEqual(look(r).codes, ['test-skipped'])
+})
+
+test('an expectation that was commented out is shown', () => {
+	const { codes, look: shown } = edited(OLD_TEST.replace('\texpect(x).toBe(3)', '\t/*\n\texpect(x).toBe(3)\n\t*/'))
+	assert.deepEqual(codes, [])
+	assert.match(shown[0].text, /expect\(x\)\.toBe\(3\)/)
+})
+
+test('text that only looks like a comment hides nothing', () => {
+	for (const line of [
+		"const glob = 'src/**/*.ts'",
+		'const glob = `${dir}/**/*.ts`',
+		'const quote = /[\'"`/*]/',
+		'const half = a / b / c',
+		"// don't",
+		'/* a note about test( and it( */',
+	]) {
+		const { codes, looks } = edited(`${line}\n${OLD_TEST}`)
+		assert.deepEqual([codes, looks], [[], []], line)
+		assert.deepEqual(edited(`${line}\n${OLD_TEST}test.skip('x', run)\n`).codes, ['test-skipped'], line)
+	}
+})
+
+test('comments and unusual line ends do not hide a skip', () => {
+	for (const line of ["/* a */ /* b */ it.skip('x', run)", "// note\rit.skip('x', run)", "// note\u2028it.skip('x', run)"])
+		assert.deepEqual(added('src/a.test.ts', line).codes, ['test-skipped'], JSON.stringify(line))
+})
+
+test('a test behind a condition that is never true is a problem', () => {
+	for (const text of [
+		OLD_TEST.replace('test(', 'if (false)\ntest('),
+		`${OLD_TEST.replace('test(', 'if (0) {\ntest(')}}\n`,
+		OLD_TEST.replace('test(', 'false && test('),
+	])
+		assert.ok(edited(text).codes.includes('test-skipped'), text)
+})
+
+test('a way out added to an old test is shown, in a new test it is not', () => {
+	for (const text of [`process.exit(0)\n${OLD_TEST}`, OLD_TEST.replace('\texpect(x).toBe(3)', '\treturn\n\texpect(x).toBe(3)')])
+		assert.deepEqual([edited(text).codes, edited(text).looks], [[], ['test-may-stop']], text)
+	assert.deepEqual(added('src/new.test.ts', 'process.exit(0)').looks, [])
+})
+
 test('ordinary code may use the same words', () => {
 	assert.deepEqual(added('src/a.ts', 'const only = it.only; list.skip(3)').codes, [])
 	for (const line of [
@@ -190,6 +260,70 @@ test('other scripts are only shown, and matter only when a check runs scripts', 
 	assert.deepEqual(scripts({ build: 'vite build' }), [[], ['other-script-changed']])
 	assert.deepEqual(scripts({ test: 'true' }, ['node', '--test']), [[], []])
 	assert.deepEqual(scripts({}), [[], []])
+})
+
+/** a project with these files, `change` applied, judged with one check */
+const judged = (files, change, cmd = ['npm', 'test']) => {
+	const r = makeRepo(files)
+	change(r)
+	const own = parseConfig(JSON.stringify({ version: 1, checks: [{ name: 'a', cmd }] }))
+	const { problems, look: shown } = inspect(r.root, { base: 'origin/main', config: own })
+	return [problems.map((p) => p.code), shown.map((l) => l.code)]
+}
+const PACK = JSON.stringify({ scripts: { test: 'node scripts/run.mjs' } })
+
+test('a new script may not take the place of the program a check starts', () => {
+	for (const cmd of [['yarn', 'vite'], ['pnpm', 'vite'], ['bun', 'run', 'vite'], ['sh', '-c', 'yarn vite']])
+		assert.deepEqual(scripts({ vite: 'true' }, cmd), [['script-changed'], []], cmd.join(' '))
+})
+
+test('programs that start scripts by name are followed', () => {
+	for (const cmd of [['npx', 'run-s', 'unit'], ['turbo', 'run', 'unit'], ['nx', 'run-many', '-t', 'unit'], ['npx', 'concurrently', 'npm:unit']])
+		assert.deepEqual(scripts({ unit: 'true' }, cmd), [['script-changed'], []], cmd.join(' '))
+	assert.deepEqual(scripts({ posttest: 'true' }), [['script-changed'], []])
+})
+
+test('a new package.json in the folder a check works in is a problem, another one is shown', () => {
+	const files = { 'package.json': PACK, 'web/a.txt': '' }
+	const add = (path) => (r) => r.write(path, '{"scripts":{"test":"true"}}')
+	assert.deepEqual(judged(files, add('web/package.json'), ['sh', '-c', 'cd ./web/ && npm test']), [['script-changed'], []])
+	assert.deepEqual(judged(files, add('lib/package.json')), [[], ['other-script-changed']])
+	assert.deepEqual(judged(files, (r) => r.write('lib/package.json', '{"name":"lib"}')), [[], []])
+})
+
+test('settings that replace the shell behind every script are a problem', () => {
+	const set = (path, text, cmd) => judged({ 'package.json': PACK, '.npmrc': 'fund=false\n' }, (r) => r.write(path, text), cmd)
+	for (const line of ['script-shell=/usr/bin/true', '"script-shell" = x', 'node-options=--import=./a.mjs', 'ignore-scripts=true'])
+		assert.deepEqual(set('.npmrc', `fund=false\n${line}\n`), [['runner-replaced'], []], line)
+	assert.deepEqual(set('web/.npmrc', 'script-shell=x\n'), [['runner-replaced'], []])
+	assert.deepEqual(set('.yarnrc', 'yarn-path "./y.js"\n'), [['runner-replaced'], []])
+	assert.deepEqual(set('.yarnrc.yml', 'yarnPath: ./y.cjs\n'), [['runner-replaced'], []])
+	assert.deepEqual(set('bunfig.toml', 'preload = ["./a.ts"]\n'), [['runner-replaced'], []])
+	assert.deepEqual(set('.npmrc', 'fund=true\n# script-shell=x\n'), [[], ['tool-config-changed']])
+	assert.deepEqual(set('.npmrc', 'script-shell=x\n', ['node', '--test']), [[], ['tool-config-changed']])
+})
+
+test('what a check is made of is shown when it changes', () => {
+	const files = {
+		'package.json': PACK,
+		'scripts/run.mjs': '1',
+		'scripts/other.mjs': '1',
+		'web/package.json': PACK,
+		'web/scripts/run.mjs': '1',
+	}
+	const change = (path, cmd) => judged(files, (r) => r.write(path, '2'), cmd)
+	assert.deepEqual(change('scripts/run.mjs'), [[], ['check-file-changed']])
+	assert.deepEqual(change('web/scripts/run.mjs'), [[], ['check-file-changed']])
+	assert.deepEqual(change('scripts/other.mjs'), [[], []])
+	assert.deepEqual(change('scripts/other.mjs', ['sh', './scripts/other.mjs']), [[], ['check-file-changed']])
+})
+
+test('settings of the tools that check are shown when they change', () => {
+	for (const path of ['tsconfig.json', 'web/tsconfig.build.json', 'vitest.config.ts', 'playwright.config.mjs', '.eslintrc.json', 'eslint.config.js', 'biome.json', 'pyproject.toml', 'conftest.py', 'Makefile', 'turbo.json'])
+		assert.deepEqual(judged({ [path]: '{}' }, (r) => r.write(path, '{"a":1}'), ['a']), [[], ['tool-config-changed']], path)
+	const pack = (extra) => judged({ 'package.json': PACK }, (r) => r.write('package.json', JSON.stringify({ ...JSON.parse(PACK), ...extra })))
+	assert.deepEqual(pack({ jest: { testPathIgnorePatterns: ['.'] } }), [[], ['tool-config-changed']])
+	assert.deepEqual(pack({ dependencies: { a: '1' }, devDependencies: { b: '1' }, version: '2.0.0' }), [[], []])
 })
 
 test('a deleted test is a problem, committed or not', () => {

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { has, makeWrap, SandboxUnavailable } from '../plugin/core/sandbox.mjs'
 import { makeRepo } from './helpers.mjs'
@@ -127,4 +127,42 @@ console.log(JSON.stringify({
 		server.close()
 		rmSync(outside, { recursive: true, force: true })
 	}
+})
+
+const HOME_FILES = ['.ssh/id_x', '.aws/credentials', '.gnupg/k', '.config/gcloud/k', '.config/gh/hosts.yml', '.netrc', '.npmrc', '.yarnrc.yml', '.docker/config.json', '.kube/config', '.git-credentials', '.config/git/credentials', '.pypirc', '.azure/token', '.config/op/config', '.claude/.credentials.json', '.claude.json', '.cargo/credentials.toml', '.pgpass']
+
+/** runs `work` with a home folder that holds only fake keys */
+function withHome(work) {
+	const home = realpathSync(mkdtempSync(join(tmpdir(), 'harness-home-')))
+	const before = process.env.HOME
+	for (const file of [...HOME_FILES, 'notes.txt']) {
+		mkdirSync(dirname(join(home, file)), { recursive: true })
+		writeFileSync(join(home, file), 'FAKE')
+	}
+	process.env.HOME = home
+	try {
+		return work(home)
+	} finally {
+		process.env.HOME = before
+		rmSync(home, { recursive: true, force: true })
+	}
+}
+
+test('Linux: the keys in the home folder are covered', () => {
+	const { root } = makeRepo({ 'a.txt': '' })
+	withHome((home) => {
+		const args = makeWrap(root, { ...rules, mode: 'auto', platform: 'linux', has: present })(['true'])
+		for (const file of HOME_FILES)
+			assert.ok(args.some((a, i) => ['--tmpfs', '/dev/null'].includes(args[i - 1]) && `${join(home, file)}/`.startsWith(`${a}/`)), file)
+	})
+})
+
+test('live: a check cannot read the keys in the home folder', { skip }, () => {
+	const { root } = makeRepo({ 'a.txt': '' })
+	const probe = `const fs = require('node:fs'), { homedir } = require('node:os')
+console.log(JSON.stringify(${JSON.stringify([...HOME_FILES, 'notes.txt'])}.filter((f) => { try { return fs.readFileSync(homedir() + '/' + f, 'utf8') === 'FAKE' } catch { return false } })))`
+	withHome(() => {
+		const [cmd, ...args] = makeWrap(root, { ...rules, mode: 'auto' })([process.execPath, '-e', probe])
+		assert.deepEqual(JSON.parse(execFileSync(cmd, args, { cwd: root, encoding: 'utf8' })), ['notes.txt'])
+	})
 })

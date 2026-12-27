@@ -5,6 +5,7 @@
 import { spawnSync } from 'node:child_process'
 import { loadConfig } from './config.mjs'
 import { inspect } from './integrity.mjs'
+import { keyVariables } from './keys.mjs'
 import { runChecks } from './runner.mjs'
 import { makeWrap } from './sandbox.mjs'
 
@@ -51,13 +52,13 @@ export async function verify({ root, base = defaultBase(root), only, budgetMs = 
 	const from = mergeBase(root, base)
 	const { config, from: configFrom } = loadConfig(root, from)
 	const { problems, look, changed } = inspect(root, { base: from, config })
-	const verdict = { ok: true, problems: [], look: [], results: [], configFrom, sandbox: 'not used' }
+	const verdict = { ok: true, problems: [], look: [], results: [], withheld: [], configFrom, sandbox: 'not used' }
 	if (only !== 'checks') Object.assign(verdict, { problems, look, ok: problems.length === 0 })
 	if (only !== 'integrity') {
 		const { sandbox: mode, secrets, secretsAllowed } = config
 		const wrap = makeWrap(root, { mode, secrets, secretsAllowed })
 		const { ok, results } = await runChecks(root, { config, changed, budgetMs, wrap })
-		Object.assign(verdict, { results, sandbox: mode, ok: verdict.ok && ok })
+		Object.assign(verdict, { results, withheld: keyVariables(process.env, config.env), sandbox: mode, ok: verdict.ok && ok })
 	}
 	return verdict
 }
@@ -68,7 +69,7 @@ const LABEL = { ok: 'ok     ', fail: 'RED    ', unfinished: 'RED    ', skipped: 
 export const describe = ({ file, text }) => `${file}: ${text}`
 
 /** the verdict for people and for the agent */
-export function report({ ok, problems, look, results, configFrom, sandbox }) {
+export function report({ ok, problems, look, results, withheld, configFrom, sandbox }) {
 	return [
 		`config: ${FROM[configFrom]} · sandbox: ${sandbox}`,
 		...problems.map((p) => `PROBLEM ${describe(p)}`),
@@ -77,6 +78,9 @@ export function report({ ok, problems, look, results, configFrom, sandbox }) {
 			`${LABEL[status]} ${name}${status === 'skipped' ? ' (nothing it watches has changed)' : ` ${(ms / 1000).toFixed(1)} s`}`,
 			...(status === 'ok' || !out ? [] : [out]),
 		]),
+		...(results.every((r) => ['ok', 'skipped'].includes(r.status)) || withheld.length === 0
+			? []
+			: [`checks do not get variables that look like keys: ${withheld.join(', ')}; the owner may allow one in "env"`]),
 		ok ? 'GREEN' : 'RED',
 	].join('\n')
 }

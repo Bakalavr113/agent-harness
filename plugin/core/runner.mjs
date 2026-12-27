@@ -4,6 +4,7 @@
  */
 import { spawn } from 'node:child_process'
 import { matches } from './globs.mjs'
+import { keyVariables } from './keys.mjs'
 
 const TAIL_LINES = 45
 const MAX_KEPT = 1_000_000
@@ -24,7 +25,14 @@ function killGroup(child) {
 	}
 }
 
-function runOne(root, check, { budgetMs, wrap, running }) {
+/** what a check prints goes to the agent and to the log of CI, so it gets no keys to print */
+function checkEnv(allowed) {
+	const env = { ...process.env, NO_COLOR: '1', CI: '1' }
+	for (const name of keyVariables(env, allowed)) delete env[name]
+	return env
+}
+
+function runOne(root, check, { env, budgetMs, wrap, running }) {
 	const started = Date.now()
 	const limitMs = Math.min(check.timeoutSec * 1000, budgetMs)
 	const [cmd, ...args] = wrap(check.cmd)
@@ -33,7 +41,7 @@ function runOne(root, check, { budgetMs, wrap, running }) {
 			cwd: root,
 			detached: true,
 			stdio: ['ignore', 'pipe', 'pipe'],
-			env: { ...process.env, NO_COLOR: '1', CI: '1' },
+			env,
 		})
 		running.add(child)
 		let out = ''
@@ -67,6 +75,7 @@ function runOne(root, check, { budgetMs, wrap, running }) {
 
 export async function runChecks(root, { config, changed, budgetMs, wrap }) {
 	const running = new Set()
+	const env = checkEnv(config.env)
 	const killAll = () => running.forEach(killGroup)
 	const handlers = Object.entries(SIGNALS).map(([name, number]) => {
 		const stop = () => {
@@ -82,7 +91,7 @@ export async function runChecks(root, { config, changed, budgetMs, wrap }) {
 			config.checks.map((check) =>
 				check.paths && !changed.some((path) => matches(path, check.paths))
 					? { name: check.name, status: 'skipped', ms: 0, out: '' }
-					: runOne(root, check, { budgetMs, wrap, running }),
+					: runOne(root, check, { env, budgetMs, wrap, running }),
 			),
 		)
 		return { ok: results.every((r) => r.status === 'ok' || r.status === 'skipped'), results }

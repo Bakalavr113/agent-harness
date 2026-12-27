@@ -4,9 +4,11 @@
  * whatever the command says: the sandbox around the checks, and integrity.mjs, which reads the result.
  */
 import { homedir } from 'node:os'
-import { isAbsolute, matchesGlob, relative, resolve } from 'node:path'
+import { basename, isAbsolute, join, matchesGlob, relative, resolve } from 'node:path'
 import { CONFIG_FILE } from './config.mjs'
 import { matches, normal } from './globs.mjs'
+import { isHomeKey } from './keys.mjs'
+import { discards, searches, withoutExcluded } from './shell.mjs'
 
 /** what judges the agent is always a person's call, whatever the project lists */
 export const ALWAYS_RULES = [`/${CONFIG_FILE}`, '.claude/**', '.github/**']
@@ -20,13 +22,16 @@ const COMMANDS = [
 	['deny', 'pipe-shell', /\b(curl|wget)\b[^;&\n]*\|\s*(sudo\s+)?(ba|z|da)?sh\b/, 'Download the script, read it, then run it.'],
 	['deny', 'pipe-shell', /\b(ba|z|da)?sh\s+(-\w+\s+)?["']?(<|\$)\(\s*(curl|wget)\b/, 'Download the script, read it, then run it.'],
 	['ask', 'push', new RegExp(`(${GIT}(push|merge)|\\bgh\\s+pr\\s+merge)(?=\\s|$)`), 'Pushing and merging need the owner to say yes.'],
-	['ask', 'discard', new RegExp(`${GIT}(reset\\s+${SAME}--hard|clean\\s+${SAME}-\\w*f)`), 'This throws away uncommitted work.'],
+	['ask', 'discard', new RegExp(`${GIT}(reset\\s+${SAME}--hard|clean\\s+${SAME}-\\w*f|stash\\s+(drop|clear)\\b)`), 'This throws away uncommitted work.'],
 ]
 
-/** the text of a commit message is not a command; only forms where the shell expands nothing are cut */
+/**
+ * The text of a commit message is not a command; only forms where the shell expands nothing are cut,
+ * and only a document that git commit itself reads, or `cat` for it, not one given to a shell nearby.
+ */
 const withoutMessages = (cmd) =>
 	cmd
-		.replace(/(\bgit commit\b[^\n]*<<\s*(['"])(\w+)\2[^\n]*\n)[\s\S]*?\n\3(?=\n|$)/g, '$1')
+		.replace(/(\bgit commit\b(?:[^\n;&|`$(<]|\$\((?=cat\s))*<<\s*(['"])(\w+)\2(?![^\n]*[|>])[^\n]*\n)[\s\S]*?\n\3(?=\n|$)/g, '$1')
 		.replace(/(\bgit commit\b[^\n;&|]*?\s-\w*m\s+)("[^"$`\\]*"|'[^']*')/g, '$1""')
 
 const words = (text) => text.split(/[\s"'`=;|&<>(){},:@$]+/).filter(Boolean)
@@ -39,17 +44,35 @@ const samples = (globs) =>
 		['production', 'development', 'local', 'staging', 'test'].map((s) => normal(g).replace(/^\//, '').replace(/\*+/g, s)),
 	)
 
+/** an MCP tool may take one path or many, under its own names for them */
+const pathsIn = (input, isPath = false) => {
+	if (typeof input === 'string') return isPath && input !== '' && !/\n/.test(input) ? [input.replace(/^file:\/\//, '')] : []
+	if (typeof input !== 'object' || input === null) return []
+	return Object.entries(input).flatMap(([name, value]) =>
+		pathsIn(value, Array.isArray(input) ? isPath : /path|file|uri|url|source|dir/i.test(name)),
+	)
+}
+
 /** a file in one of Claude Code's own worktrees is the same project file */
 const inWorktree = /^\.claude\/worktrees\/[^/]+\//
 
-/** `isTracked(path)` and `secretFiles(folder)` look at the disk, so the caller brings them */
-export function decide(event, { root, config, isTracked, secretFiles }) {
+/** what looks at the disk is brought by the caller: isTracked, isDirty, secretFiles, and `real`, where a link leads */
+export function decide(event, { root, config, isTracked, isDirty, secretFiles, real }) {
 	const { tool_name: tool = '', tool_input, cwd = root } = event
 	const input = tool_input ?? {}
 	const found = []
 	const add = (verdict, code, reason) => found.push({ verdict, code, reason })
 
-	const fromRoot = (path) => relative(root, isAbsolute(path) ? path : resolve(cwd, path)).replace(inWorktree, '')
+	const absolute = (path) => (/^~(\/|$)/.test(path) ? join(homedir(), path.slice(1)) : isAbsolute(path) ? resolve(path) : resolve(cwd, path))
+	/** a path as it is written and as the disk knows it: either one may be the way to a file */
+	const placesOf = (path) => [
+		relative(root, absolute(path)).replace(inWorktree, ''),
+		relative(real(root), real(absolute(path))).replace(inWorktree, ''),
+	]
+	const fromRoot = (path) => {
+		const places = placesOf(path)
+		return places.find((p) => !p.startsWith('..')) ?? places[0]
+	}
 	/** Mac and Windows disks ignore the case of a name */
 	const isIn = (rel, globs) => matches(rel.toLowerCase(), globs.map((g) => g.toLowerCase()))
 	/** outside the project only the name says anything */
@@ -57,6 +80,7 @@ export function decide(event, { root, config, isTracked, secretFiles }) {
 		const known = rel.startsWith('../') ? rel.split('/').pop() : rel
 		return isIn(known, config.secrets) && !isIn(known, config.secretsAllowed)
 	}
+	const isKey = (path) => [absolute(path), real(absolute(path))].some(isHomeKey) || placesOf(path).some(isSecret)
 	const isRule = (rel) => isIn(rel, [...ALWAYS_RULES, ...config.rules])
 	const isFrozen = (rel) => isIn(rel, config.frozen)
 	const secret = (what) =>
@@ -65,22 +89,27 @@ export function decide(event, { root, config, isTracked, secretFiles }) {
 		for (const r of rules) if (new RegExp(r.pattern).test(text)) add(r.verdict, code, r.reason)
 	}
 
+	const guessed = () => samples(config.secrets).filter((s) => !isIn(s, config.secretsAllowed))
+
 	const isMcp = tool.startsWith('mcp__')
 	const path = input.file_path ?? input.notebook_path ?? input.path
 	const rel = typeof path === 'string' && path !== '' ? fromRoot(path) : null
 
 	if (!isMcp && typeof input.command === 'string') {
-		const cmd = withoutMessages(input.command.replace(/\\\n/g, ' '))
+		const cmd = withoutMessages(input.command.replace(/\\\n/g, ' ').replace(/\$\{HOME\}|\$HOME\b/g, '~'))
 		shell(cmd)
 		addRules(config.commands, cmd, 'config-command')
 	} else {
-		if (rel !== null && isSecret(rel)) secret(rel)
+		const given = isMcp ? pathsIn(input) : rel === null ? [] : [path]
+		const key = given.find(isKey)
+		if (key !== undefined) secret(basename(key))
 		// Glob answers with names only, and a name is not a key
 		if (tool === 'Grep') search(input.glob)
 		if (rel !== null && !isMcp && !READ_ONLY.includes(tool)) {
-			if (isFrozen(rel) && isTracked(rel))
+			const places = placesOf(path)
+			if (places.some((p) => isFrozen(p) && isTracked(p)))
 				add('deny', 'frozen', `${rel} is already in use and must not change. Add a new file instead.`)
-			if (isRule(rel)) add('ask', 'rules', `${rel} is part of the rules the agent is judged by.`)
+			if (places.some(isRule)) add('ask', 'rules', `${rel} is part of the rules the agent is judged by.`)
 		}
 		// for an MCP tool a rule sees its input, for a file tool only the path: file text is not an action
 		addRules(config.tools, `${tool} ${isMcp ? JSON.stringify(input) : (rel ?? '')}`, 'config-tool')
@@ -89,10 +118,20 @@ export function decide(event, { root, config, isTracked, secretFiles }) {
 
 	function shell(cmd) {
 		// the shell opens only patterns outside quotes, and its `*` skips names with a dot, as matchesGlob does
-		const open = withoutQuotes(cmd).split(/[\s=;|&<>():@$]+/).filter(isPattern)
-		const names = samples(config.secrets).filter((s) => !isIn(s, config.secretsAllowed))
-		const hit = words(cmd).find((w) => isSecret(fromRoot(w))) ?? open.find((w) => names.some((n) => matchesGlob(n, w.replace(/^\.\//, ''))))
+		const open = withoutQuotes(withoutExcluded(cmd)).split(/[\s=;|&<>():@$]+/).filter(isPattern)
+		const names = guessed()
+		const hit = words(withoutExcluded(cmd)).find(isKey) ?? open.find((w) => names.some((n) => matchesGlob(n, w.replace(/^\.\//, ''))))
 		if (hit) secret(hit)
+
+		for (const { paths, only, except, reads, deletes } of searches(cmd)) {
+			const isNamed = (file, globs) => matches(file, globs.map((g) => g.replace(/^\.\//, ''))) || matches(basename(file), globs)
+			const found = reads ? paths.flatMap(keysUnder) : []
+			const key = found.find((f) => (only.length === 0 || isNamed(f, only)) && !(except.length > 0 && isNamed(f, except)))
+			if (key) add('deny', 'secret', `This also prints ${key}, which holds keys. Search one folder, name the kind of files, or leave it out: grep --exclude='${basename(key)}'.`)
+			if (deletes && only.length === 0 && paths.some(isWholeFolder)) add('ask', 'delete-root', 'This deletes a whole project folder.')
+		}
+		const dropped = discards(cmd).map(fromRoot)
+		if (dropped.length > 0 && isDirty(dropped)) add('ask', 'discard', 'This throws away uncommitted work.')
 
 		for (const [verdict, code, pattern, reason] of COMMANDS) if (pattern.test(cmd)) add(verdict, code, reason)
 
@@ -113,8 +152,17 @@ export function decide(event, { root, config, isTracked, secretFiles }) {
 		}
 	}
 
+	/** the key files a search from here would meet; around the project they are guessed, not looked up */
+	function keysUnder(path) {
+		const from = fromRoot(path)
+		if (!from.startsWith('..')) return secretFiles(from)
+		const isAround = [root, homedir()].some((dir) => `${dir}/`.startsWith(`${absolute(path)}/`.replace('//', '/')))
+		return isAround ? guessed() : []
+	}
+
 	/** the project, what it lies in, its history, or a tracked folder at its top */
-	function isWholeFolder(word) {
+	function isWholeFolder(written) {
+		const word = written.replace(/(?<=[^./~])\/\*$/, '')
 		if (['~', '~/', 'HOME', '*', './*', '/*'].includes(word)) return true
 		if (word.startsWith('-') || word === 'rm') return false
 		const abs = isAbsolute(word) ? resolve(word) : resolve(cwd, word)
@@ -129,7 +177,7 @@ export function decide(event, { root, config, isTracked, secretFiles }) {
 		const from = rel ?? fromRoot('.')
 		// a folder outside the project may be the whole disk: there the names are guessed, not looked up
 		const names = from.startsWith('..')
-			? samples(config.secrets).filter((s) => !isIn(s, config.secretsAllowed))
+			? guessed()
 			: secretFiles(from).flatMap((f) => [f, relative(from, f)])
 		const globs = glob
 			.replaceAll(`${root}/`, '')

@@ -18,6 +18,7 @@ test('fills defaults', () => {
 		secretsAllowed: ['.env.example'],
 		commands: [],
 		tools: [],
+		env: [],
 		sandbox: 'auto',
 		stopBudgetSec: 200,
 		maxStopBlocks: 3,
@@ -60,6 +61,7 @@ const wrong = [
 	['a rule without a reason', { tools: [{ verdict: 'deny', pattern: 'x' }] }, /tools\[0\]\.reason/],
 	['a wrong sandbox', { sandbox: 'off' }, /sandbox/],
 	['a budget the hook cannot keep', { stopBudgetSec: 221 }, /stopBudgetSec.*220/],
+	['variables as a string', { env: 'TOKEN' }, /env/],
 	['no stop attempts', { maxStopBlocks: 0 }, /maxStopBlocks/],
 ]
 for (const [name, extra, message] of wrong) {

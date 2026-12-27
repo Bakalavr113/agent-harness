@@ -107,3 +107,22 @@ test('when the harness itself is stopped, its checks stop too', async () => {
 	harness.kill('SIGTERM')
 	assert.ok(await until(() => !isAlive(Number(readFileSync(pidFile, 'utf8')))))
 })
+
+test('a check does not get the keys that lie in the environment', async () => {
+	const given = {
+		GITHUB_TOKEN: 'FAKE', AWS_SECRET_ACCESS_KEY: 'FAKE', OPENAI_API_KEY: 'FAKE', DB_PASSWORD: 'FAKE', SSH_AUTH_SOCK: 'FAKE',
+		SHOP_URL: 'postgres://user:FAKE@host/db', NPM_CONFIG__AUTH: 'FAKE',
+		GIT_AUTHOR_NAME: 'fine', SHOP_MODE: 'fine', KEYBOARD: 'fine', SITE_URL: 'https://example.com/a',
+	}
+	const before = { ...process.env }
+	Object.assign(process.env, given)
+	try {
+		const show = node('env', `console.log(JSON.stringify(${JSON.stringify(Object.keys(given))}.filter((k) => process.env[k])))`)
+		const seen = async (env) => JSON.parse((await runChecks(root, { config: { checks: [show], env }, changed: [], budgetMs: 5000, wrap: (c) => c })).results[0].out)
+		assert.deepEqual(await seen(), ['GIT_AUTHOR_NAME', 'SHOP_MODE', 'KEYBOARD', 'SITE_URL'])
+		assert.deepEqual(await seen(['GITHUB_TOKEN']), ['GITHUB_TOKEN', 'GIT_AUTHOR_NAME', 'SHOP_MODE', 'KEYBOARD', 'SITE_URL'])
+	} finally {
+		for (const k of Object.keys(given)) if (!(k in before)) delete process.env[k]
+		Object.assign(process.env, before)
+	}
+})
