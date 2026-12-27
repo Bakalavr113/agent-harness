@@ -2,22 +2,23 @@
 /**
  * Stop: «done» is accepted only when the verdict is green. The same state is not checked twice, and
  * after several red attempts in a row the agent is let go, so that a person sees what it cannot fix.
+ * Every folder the session worked in is judged: where it began and the worktrees it went into.
  * This is quick feedback; the final word is the same verdict in CI.
  */
-import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, lstatSync, readFileSync, readlinkSync } from 'node:fs'
+import { join, relative } from 'node:path'
 import { CONFIG_FILE, ConfigError, loadConfig } from '../core/config.mjs'
 import { record } from '../core/events.mjs'
 import { inspect, submodule } from '../core/integrity.mjs'
+import { ofFolder, ofSession, sha } from '../core/memory.mjs'
 import { SandboxUnavailable } from '../core/sandbox.mjs'
+import { projectIn } from '../core/trees.mjs'
 import { CannotJudge, defaultBase, describe, isLocalOnly, mergeBase, report, verify } from '../core/verify.mjs'
 
 /** a longer hook answer is cut by Claude Code itself, at a place we do not choose */
 const MAX_REPORT = 9000
 const DEFAULT_BLOCKS = 3
 
-const sha = (...parts) => parts.reduce((h, p) => h.update(p).update('\0'), createHash('sha256')).digest('hex')
 const clip = (text) =>
 	text.length <= MAX_REPORT ? text : `${text.slice(0, MAX_REPORT)}\n… cut, run «harness verify» for the rest`
 
@@ -28,26 +29,6 @@ function contents(path) {
 	if (stat.isFile()) return sha(String(stat.mode), readFileSync(path))
 	// git names another repository that lies here with a slash at the end; it is not part of the project
 	return stat.isDirectory() && !path.endsWith('/') ? `submodule ${submodule(path)}` : 'folder'
-}
-
-/** kept in the plugin's own data: the project and the temporary folder are open to the agent */
-function memory(root, session) {
-	const dir = process.env.CLAUDE_PLUGIN_DATA
-	if (!dir) throw new Error('CLAUDE_PLUGIN_DATA is not set')
-	mkdirSync(dir, { recursive: true })
-	const cell = (...name) => {
-		const path = join(dir, sha(...name))
-		return {
-			get: () => (existsSync(path) ? readFileSync(path, 'utf8') : ''),
-			set: (value) => writeFileSync(path, String(value)),
-		}
-	}
-	return {
-		green: cell('green', root),
-		shown: cell('shown', root),
-		local: cell('local', root),
-		blocks: cell('blocks', root, session),
-	}
 }
 
 /** what the verdict depends on, or null when the branch changes nothing */
@@ -67,13 +48,11 @@ function newsIn(root, look, shown) {
 	return look.filter((l) => before[`${l.code} ${l.file}`] !== now[`${l.code} ${l.file}`])
 }
 
-async function judge(root, started, base, { green, blocks }) {
+/** the verdict on one folder of the project; null when there is nothing to judge or it was green already */
+async function judge(root, started, base, { green }) {
 	try {
 		const { config, state } = stateOf(root, base)
-		if (state === null || green.get() === state) {
-			blocks.set(0)
-			return null
-		}
+		if (state === null || green.get() === state) return null
 		const budgetMs = config.stopBudgetSec * 1000 - (performance.now() - started)
 		const verdict = await verify({ root, base, budgetMs })
 		const bad = verdict.results.find((r) => r.status === 'unfinished' || r.status === 'fail')
@@ -93,34 +72,33 @@ async function judge(root, started, base, { green, blocks }) {
 	}
 }
 
-function answer(root, result, { green, shown, blocks }) {
-	if (result.ok) {
-		green.set(result.state)
-		blocks.set(0)
-		const news = newsIn(root, result.look, shown)
-		return {
-			verdict: 'green',
-			out: news.length && {
-				systemMessage: clip(`Checks are green. A person should look at:\n${news.map(describe).join('\n')}`),
-			},
-		}
+/** `judged` holds a verdict for every folder this session worked in: { root, name, result, kept } */
+function answer(judged, blocks) {
+	const news = []
+	for (const { root, name, result, kept } of judged.filter((j) => j.result?.ok)) {
+		kept.green.set(result.state)
+		news.push(...newsIn(root, result.look, kept.shown).map((l) => name + describe(l)))
 	}
+	const red = judged.filter((j) => j.result && !j.result.ok)
+	if (red.length === 0) {
+		blocks.set(0)
+		const out = news.length > 0 && { systemMessage: clip(`Checks are green. A person should look at:\n${news.join('\n')}`) }
+		return { verdict: 'green', code: 'ok', out }
+	}
+	const { maxBlocks, code } = red[0].result
+	const text = red.map(({ name, result }) => (name ? `in the worktree ${name}\n${result.text}` : result.text)).join('\n\n')
 	const attempt = Number(blocks.get() || 0) + 1
-	const { maxBlocks } = result
 	if (attempt > maxBlocks) {
 		blocks.set(0)
-		return {
-			verdict: 'gave-up',
-			out: { systemMessage: clip(`Checks are still RED after ${maxBlocks} attempts:\n${result.text}`) },
-		}
+		return { verdict: 'gave-up', code, out: { systemMessage: clip(`Checks are still RED after ${maxBlocks} attempts:\n${text}`) } }
 	}
 	blocks.set(attempt)
-	const reason = `Not done: checks are red (attempt ${attempt} of ${maxBlocks}). Fix the cause, never the check. If it cannot be fixed, say so plainly.\n${result.text}`
-	return { verdict: 'red', out: { decision: 'block', reason: clip(reason) } }
+	const reason = `Not done: checks are red (attempt ${attempt} of ${maxBlocks}). Fix the cause, never the check. If it cannot be fixed, say so plainly.\n${text}`
+	return { verdict: 'red', code, out: { decision: 'block', reason: clip(reason) } }
 }
 
 const LOCAL_ONLY =
-	'harness: this project has no remote, so work is compared with the last commit, and what is already committed is not judged.'
+	'harness: this project has no remote, so work is compared with the commit this session began at, and what was committed before it is not judged.'
 
 /** said once, so that a person knows what the verdict is worth */
 function noteOnce({ local }) {
@@ -132,17 +110,24 @@ function noteOnce({ local }) {
 try {
 	const started = performance.now()
 	const event = JSON.parse(readFileSync(0, 'utf8'))
-	const root = process.env.CLAUDE_PROJECT_DIR ?? event.cwd
-	const kept = memory(root, event.session_id)
-	const isLocal = existsSync(join(root, CONFIG_FILE)) && isLocalOnly(root)
-	const result = await judge(root, started, isLocal ? 'HEAD' : defaultBase(root), kept)
-	const note = isLocal ? noteOnce(kept) : null
-	let said = {}
-	if (result) {
-		const { verdict, out } = answer(root, result, kept)
-		record(root, { session: event.session_id, kind: 'stop', verdict, code: result.code, ms: performance.now() - started })
-		said = out || {}
-	}
+	const project = process.env.CLAUDE_PROJECT_DIR ?? event.cwd
+	const session = ofSession(project, event.session_id)
+	const isLocal = isLocalOnly(project)
+	const start = session.start()
+	session.addTree(projectIn(project, event.cwd ?? project))
+	const roots = [project, ...session.trees().filter((tree) => existsSync(tree))]
+	const judged = await Promise.all(
+		roots.map(async (root) => {
+			const kept = ofFolder(root)
+			const result = await judge(root, started, isLocal ? start : defaultBase(root), kept)
+			return { root, name: root === project ? '' : `${relative(project, root)}: `, result, kept }
+		}),
+	)
+	const { verdict, code, out } = answer(judged, session.blocks)
+	const said = out || {}
+	if (judged.some((j) => j.result))
+		record(project, { session: event.session_id, kind: 'stop', verdict, code, ms: performance.now() - started })
+	const note = isLocal && existsSync(join(project, CONFIG_FILE)) ? noteOnce(session) : null
 	if (note) said.systemMessage = [note, said.systemMessage].filter(Boolean).join('\n')
 	if (Object.keys(said).length > 0) console.log(JSON.stringify(said))
 } catch (e) {

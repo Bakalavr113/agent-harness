@@ -1,32 +1,53 @@
 #!/usr/bin/env node
 /** PreToolUse: one tool call against the rules of the project. Silence means «go on». */
 import { spawnSync } from 'node:child_process'
-import { readFileSync, realpathSync } from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { CONFIG_FILE, ConfigError, loadConfig } from '../core/config.mjs'
 import { record } from '../core/events.mjs'
-import { decide } from '../core/policy.mjs'
+import { ofSession } from '../core/memory.mjs'
+import { decide, READ_ONLY } from '../core/policy.mjs'
 import { secretFiles } from '../core/sandbox.mjs'
-import { CannotJudge, defaultBase, mergeBase } from '../core/verify.mjs'
+import { projectIn, real } from '../core/trees.mjs'
+import { CannotJudge, defaultBase, isLocalOnly, mergeBase } from '../core/verify.mjs'
 
-/** the base where there is one; a project without a remote is guarded by its working copy */
-function baseOrNone(root) {
+/** the base where there is one; without a remote the commit this session began at, else the working copy */
+function baseOrNone(root, start) {
 	try {
 		return mergeBase(root, defaultBase(root))
+	} catch (e) {
+		if (e instanceof CannotJudge) return start && isLocalOnly(root) ? baseOf(root, start) : undefined
+		throw e
+	}
+}
+
+function baseOf(root, commit) {
+	try {
+		return mergeBase(root, commit)
 	} catch (e) {
 		if (e instanceof CannotJudge) return undefined
 		throw e
 	}
 }
 
-/** where a path really leads; what does not exist yet is judged by the folder it would be in */
-function real(path) {
+/** what Stop will need: where the session began and which worktrees it works in; losing it blocks nothing */
+function remember(event, project) {
+	if (!process.env.CLAUDE_PLUGIN_DATA) return undefined
 	try {
-		return realpathSync(path)
-	} catch {
-		const parent = dirname(path)
-		return parent === path ? path : join(real(parent), basename(path))
+		const kept = ofSession(project, event.session_id)
+		kept.addTree(projectIn(project, event.cwd ?? project))
+		const path = pathOf(event)
+		if (path && !READ_ONLY.includes(event.tool_name)) kept.addTree(projectIn(project, path))
+		return kept.start()
+	} catch (e) {
+		console.error(`harness: the session was not remembered (${e.code ?? e.message})`)
+		return undefined
 	}
+}
+
+function pathOf({ tool_input: input, cwd }) {
+	const path = input?.file_path ?? input?.notebook_path ?? input?.path
+	return typeof path === 'string' && path !== '' ? resolve(cwd ?? '.', path) : null
 }
 
 function onBrokenConfig(event, root, message) {
@@ -39,17 +60,22 @@ function onBrokenConfig(event, root, message) {
 	return { verdict: 'deny', code: 'config', reason: `${message}. Until it is repaired nothing else is allowed.` }
 }
 
-function judge(event, root) {
+/** `project` is where the session began, `root` the worktree of it that this call works in */
+function judge(event, project, root = projectIn(project, pathOf(event) ?? event.cwd ?? project)) {
+	const start = remember(event, project)
 	try {
-		const { config } = loadConfig(root, baseOrNone(root))
+		const { config } = loadConfig(root, baseOrNone(root, start))
 		const isTracked = (rel) =>
 			spawnSync('git', ['ls-files', '--error-unmatch', '--', rel], { cwd: root, stdio: 'ignore' }).status === 0
-		const isDirty = (paths) =>
-			spawnSync('git', ['status', '--porcelain', '--untracked-files=no', '--', ...paths.map((p) => p || '.')], { cwd: root }).stdout?.length > 0
-		return decide(event, { root, config, isTracked, isDirty, real, secretFiles: (from) => secretFiles(root, config, from) })
+		const isDirty = (paths, where) =>
+			spawnSync('git', ['status', '--porcelain', '--untracked-files=no', '--', ...paths.map((p) => p || '.')], { cwd: where }).stdout?.length > 0
+		const rootOf = (path) => projectIn(project, path)
+		return decide(event, { root, config, isTracked, isDirty, real, rootOf, secretFiles: (from, where) => secretFiles(where, config, from) })
 	} catch (e) {
 		if (!(e instanceof ConfigError)) throw e
-		return e.missing ? null : onBrokenConfig(event, root, e.message)
+		// a config that is not committed yet lies only where the session began
+		if (e.missing) return root === project ? null : judge(event, project, project)
+		return onBrokenConfig(event, root, e.message)
 	}
 }
 

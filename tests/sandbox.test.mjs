@@ -166,3 +166,15 @@ console.log(JSON.stringify(${JSON.stringify([...HOME_FILES, 'notes.txt'])}.filte
 		assert.deepEqual(JSON.parse(execFileSync(cmd, args, { cwd: root, encoding: 'utf8' })), ['notes.txt'])
 	})
 })
+
+test('a check in a worktree cannot read the keys of the main folder', () => {
+	const { root, git, write } = makeRepo({ 'a.txt': '' })
+	const tree = join(root, '.worktrees/a')
+	git('worktree', 'add', '-q', tree)
+	write('keys/live.pem', 'FAKE')
+	const key = join(root, 'keys/live.pem')
+	const linux = makeWrap(tree, { ...rules, mode: 'auto', platform: 'linux', has: present })(['true'])
+	assert.ok(linux.some((arg, i) => arg === key && linux[i - 1] === '/dev/null'))
+	const mac = makeWrap(tree, { ...rules, mode: 'auto', platform: 'darwin', has: present })(['true'])
+	assert.ok(mac[2].includes(`(subpath ${JSON.stringify(key)}`))
+})
