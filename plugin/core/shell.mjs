@@ -3,7 +3,7 @@
  * open and which uncommitted work a git command would throw away. It is not a shell: a command that
  * wants to hide does hide.
  */
-import { basename } from 'node:path'
+import { basename, join } from 'node:path'
 
 const unquoted = (text) => text.replace(/["']/g, '')
 export const tokens = (text) => (text.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? []).map(unquoted)
@@ -92,13 +92,25 @@ function findOf([program, ...args], next) {
 	return { ...search, reads: users.some(reads), deletes: args.includes('-delete') || users.some(([name = '']) => basename(name) === 'rm') }
 }
 
+/** the pipelines with the folder that `cd` before them leads to */
+function located(cmd) {
+	let dir = ''
+	return pipelines(cmd).map((stages) => {
+		const [program, to] = call(stages[0])
+		if (program === 'cd' && to && to !== '-') dir = within(dir, to)
+		return { stages, dir }
+	})
+}
+const within = (dir, path) => (dir === '' || /^[/~]/.test(path) ? path : join(dir, path))
+
 /** every wide search of a command: { paths, only, except, reads, deletes } */
 export const searches = (cmd) =>
-	pipelines(cmd).flatMap((stages) =>
+	located(cmd).flatMap(({ stages, dir }) =>
 		stages.flatMap((stage, i) => {
 			const args = call(stage)
 			const search = searchOf(args)
-			return search ? [{ ...search, reads: true, deletes: false }] : (findOf(args, stages.slice(i + 1)) ?? [])
+			const found = search ? { ...search, reads: true, deletes: false } : findOf(args, stages.slice(i + 1))
+			return found ? [{ ...found, paths: found.paths.map((p) => within(dir, p)) }] : []
 		}),
 	)
 
@@ -108,16 +120,19 @@ export const withoutExcluded = (cmd) =>
 
 /** the paths whose uncommitted changes a git command would drop; '.' is all of them */
 export function discards(cmd) {
-	return pipelines(cmd).flat().flatMap((stage) => {
-		const [program, ...all] = call(stage)
-		const at = all.findIndex((a) => ['checkout', 'restore', 'switch'].includes(a))
-		if (program !== 'git' || at < 0) return []
-		const args = all.slice(at + 1)
-		const has = (short, ...long) => args.some((a) => long.includes(a) || new RegExp(`^-[a-zA-Z]*[${short}]`).test(a))
-		const paths = args.filter((a) => !a.startsWith('-'))
-		if (all[at] === 'switch') return has('f', '--force', '--discard-changes') ? ['.'] : []
-		if (all[at] === 'restore') return has('S', '--staged') && !has('W', '--worktree') ? [] : paths
-		if (has('f', '--force')) return ['.']
-		return has('bB', '--orphan') ? [] : paths
-	})
+	return located(cmd).flatMap(({ stages, dir }) => stages.flatMap((stage) => dropped(call(stage)).map((p) => within(dir, p))))
+}
+
+function dropped([program, ...all]) {
+	const at = all.findIndex((a) => ['checkout', 'restore', 'switch'].includes(a))
+	if (program !== 'git' || at < 0) return []
+	const args = all.slice(at + 1)
+	const place = all.slice(0, at).indexOf('-C')
+	const from = place < 0 ? '' : all[place + 1]
+	const has = (short, ...long) => args.some((a) => long.includes(a) || new RegExp(`^-[a-zA-Z]*[${short}]`).test(a))
+	const paths = args.filter((a) => !a.startsWith('-')).map((p) => within(from, p))
+	if (all[at] === 'switch') return has('f', '--force', '--discard-changes') ? [from || '.'] : []
+	if (all[at] === 'restore') return has('S', '--staged') && !has('W', '--worktree') ? [] : paths
+	if (has('f', '--force')) return [from || '.']
+	return has('bB', '--orphan') ? [] : paths
 }

@@ -9,6 +9,7 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { matches, normal } from './globs.mjs'
 import { HOME_KEYS } from './keys.mjs'
+import { mainProject } from './trees.mjs'
 
 const SEATBELT = '/usr/bin/sandbox-exec'
 /** what decides how the agent and the next checks behave */
@@ -78,6 +79,12 @@ function findSecrets(root, { secrets, secretsAllowed }) {
 	return found
 }
 
+/** a worktree has no keys of its own as a rule, those of the project lie in its main folder */
+const elsewhere = (root, rules) => {
+	const main = mainProject(root)
+	return main === root ? [] : findSecrets(main, rules)
+}
+
 /** a key may be a link to a file elsewhere, and that file must be closed too */
 const real = (path) => (existsSync(path) ? realpathSync(path) : path)
 
@@ -102,6 +109,8 @@ function profile(root, rules) {
 	const found = findSecrets(root, rules)
 	const parents = new Set([join(root, '.git')])
 	for (const path of found) for (let dir = dirname(path); dir !== root; dir = dirname(dir)) parents.add(dir)
+
+	found.push(...elsewhere(root, rules))
 
 	const quote = (text) => JSON.stringify(text)
 	const rule = (verdict, what, kind, values) =>
@@ -150,7 +159,7 @@ function mounts(root, rules, { noNested }) {
 		GUARDS.map((p) => join(root, p))
 			.filter((p) => existsSync(p))
 			.flatMap((p) => ['--ro-bind', p, p]),
-		maskAll(findSecrets(root, rules)),
+		maskAll([...findSecrets(root, rules), ...elsewhere(root, rules)]),
 		['--chdir', root],
 	].flat()
 }

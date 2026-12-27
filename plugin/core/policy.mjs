@@ -13,7 +13,7 @@ import { discards, searches, withoutExcluded } from './shell.mjs'
 /** what judges the agent is always a person's call, whatever the project lists */
 export const ALWAYS_RULES = [`/${CONFIG_FILE}`, '.claude/**', '.github/**']
 
-const READ_ONLY = ['Read', 'Grep', 'Glob']
+export const READ_ONLY = ['Read', 'Grep', 'Glob']
 const GIT = String.raw`\bgit\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*`
 const SAME = String.raw`[^;&|\n]*`
 
@@ -56,8 +56,9 @@ const pathsIn = (input, isPath = false) => {
 /** a file in one of Claude Code's own worktrees is the same project file */
 const inWorktree = /^\.claude\/worktrees\/[^/]+\//
 
-/** what looks at the disk is brought by the caller: isTracked, isDirty, secretFiles, and `real`, where a link leads */
-export function decide(event, { root, config, isTracked, isDirty, secretFiles, real }) {
+/** what looks at the disk is brought by the caller: isTracked, isDirty, secretFiles,
+ * `real`, where a link leads, and `rootOf`, the worktree of the project a path lies in */
+export function decide(event, { root, config, isTracked, isDirty, secretFiles, real, rootOf = () => root }) {
 	const { tool_name: tool = '', tool_input, cwd = root } = event
 	const input = tool_input ?? {}
 	const found = []
@@ -65,10 +66,10 @@ export function decide(event, { root, config, isTracked, isDirty, secretFiles, r
 
 	const absolute = (path) => (/^~(\/|$)/.test(path) ? join(homedir(), path.slice(1)) : isAbsolute(path) ? resolve(path) : resolve(cwd, path))
 	/** a path as it is written and as the disk knows it: either one may be the way to a file */
-	const placesOf = (path) => [
-		relative(root, absolute(path)).replace(inWorktree, ''),
-		relative(real(root), real(absolute(path))).replace(inWorktree, ''),
-	]
+	const placesOf = (path) => {
+		const [written, found] = [absolute(path), real(absolute(path))]
+		return [relative(rootOf(written), written), relative(real(rootOf(found)), found)].map((p) => p.replace(inWorktree, ''))
+	}
 	const fromRoot = (path) => {
 		const places = placesOf(path)
 		return places.find((p) => !p.startsWith('..')) ?? places[0]
@@ -130,8 +131,7 @@ export function decide(event, { root, config, isTracked, isDirty, secretFiles, r
 			if (key) add('deny', 'secret', `This also prints ${key}, which holds keys. Search one folder, name the kind of files, or leave it out: grep --exclude='${basename(key)}'.`)
 			if (deletes && only.length === 0 && paths.some(isWholeFolder)) add('ask', 'delete-root', 'This deletes a whole project folder.')
 		}
-		const dropped = discards(cmd).map(fromRoot)
-		if (dropped.length > 0 && isDirty(dropped)) add('ask', 'discard', 'This throws away uncommitted work.')
+		if (discards(cmd).some((path) => isDirty([fromRoot(path)], rootOf(absolute(path))))) add('ask', 'discard', 'This throws away uncommitted work.')
 
 		for (const [verdict, code, pattern, reason] of COMMANDS) if (pattern.test(cmd)) add(verdict, code, reason)
 
@@ -155,7 +155,7 @@ export function decide(event, { root, config, isTracked, isDirty, secretFiles, r
 	/** the key files a search from here would meet; around the project they are guessed, not looked up */
 	function keysUnder(path) {
 		const from = fromRoot(path)
-		if (!from.startsWith('..')) return secretFiles(from)
+		if (!from.startsWith('..')) return secretFiles(from, rootOf(absolute(path)))
 		const isAround = [root, homedir()].some((dir) => `${dir}/`.startsWith(`${absolute(path)}/`.replace('//', '/')))
 		return isAround ? guessed() : []
 	}
@@ -178,7 +178,7 @@ export function decide(event, { root, config, isTracked, isDirty, secretFiles, r
 		// a folder outside the project may be the whole disk: there the names are guessed, not looked up
 		const names = from.startsWith('..')
 			? guessed()
-			: secretFiles(from).flatMap((f) => [f, relative(from, f)])
+			: secretFiles(from, rootOf(absolute(path ?? '.'))).flatMap((f) => [f, relative(from, f)])
 		const globs = glob
 			.replaceAll(`${root}/`, '')
 			.split(/\s+/)

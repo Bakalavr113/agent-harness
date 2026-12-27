@@ -343,3 +343,140 @@ test('the guard looks at the disk: links, keys to find, work that is not committ
 	assert.equal(guard('Edit', { file_path: join(root, 'src/state.txt') }, { CLAUDE_PROJECT_DIR: link }).permissionDecision, 'deny')
 	assert.equal(guard('Write', { file_path: `${link}/.claude/new/a.json` }).permissionDecision, 'ask')
 })
+
+const WORKTREES = ['.claude/worktrees/a', '.worktrees/b', '../outside']
+/** a project with a second worktree; `guard` and `stop` work from inside it, CLAUDE_PROJECT_DIR stays */
+function withWorktree(place, extra) {
+	const p = project(extra)
+	const tree = place.startsWith('..') ? join(temp(), 'tree') : join(p.root, place)
+	p.git('worktree', 'add', '-q', tree, '-b', 'side')
+	const put = (path, text) => writeFileSync(join(tree, path), text)
+	const ask = (tool_name, tool_input, cwd = tree) => p.hook('PreToolUse', { tool_name, tool_input, cwd }).out?.hookSpecificOutput?.permissionDecision
+	const stop = (cwd = tree, session_id = 's1') => p.hook('Stop', { cwd, session_id }).out
+	return { ...p, tree, put, ask, stop }
+}
+
+for (const place of WORKTREES) {
+	test(`work in a worktree is judged before «done»: ${place}`, () => {
+		const { put, stop, git, tree } = withWorktree(place)
+		assert.equal(stop(), null, 'a worktree by itself is no news')
+		put('src/state.txt', 'red')
+		assert.match(stop().reason, /1:6 is shown as 6:1/)
+		git('-C', tree, 'commit', '-qam', 'red')
+		assert.match(stop().reason, /attempt 2 of 3/)
+		put('src/state.txt', 'green')
+		assert.equal(stop(), null)
+	})
+
+	test(`the rules of the project hold in a worktree: ${place}`, () => {
+		const { root, tree, ask, put } = withWorktree(place, { frozen: ['src/**'], rules: ['eslint.config.js'] })
+		for (const cwd of [tree, root]) {
+			assert.equal(ask('Edit', { file_path: join(tree, 'src/state.txt') }, cwd), 'deny')
+			assert.equal(ask('Edit', { file_path: join(tree, 'eslint.config.js') }, cwd), 'ask')
+			assert.equal(ask('Edit', { file_path: join(root, 'src/state.txt') }, cwd), 'deny')
+			assert.equal(ask('Bash', { command: `echo x > ${join(root, 'harness.config.json')}` }, cwd), 'ask')
+			assert.equal(ask('Bash', { command: `echo x > ${join(tree, 'harness.config.json')}` }, cwd), 'ask')
+		}
+		assert.equal(ask('Bash', { command: 'git restore .' }), undefined)
+		put('src/state.txt', 'hours of work')
+		assert.equal(ask('Bash', { command: 'git restore .' }), 'ask')
+		put(KEY, 'FAKE=1')
+		assert.equal(ask('Bash', { command: 'grep -rn FAKE .' }), 'deny')
+		// from the main folder, where nothing is changed and no key lies
+		for (const command of [`cd ${tree} && git restore .`, `git -C ${tree} restore src`]) assert.equal(ask('Bash', { command }, root), 'ask', command)
+		for (const command of [`cd ${tree} && grep -rn FAKE .`, `grep -rn FAKE ${tree}`]) assert.equal(ask('Bash', { command }, root), 'deny', command)
+		assert.equal(ask('Bash', { command: 'git restore .' }, root), undefined)
+	})
+}
+
+test('leaving a worktree does not leave its red work behind', () => {
+	const { root, put, ask, stop, git, tree } = withWorktree('.worktrees/b')
+	ask('Bash', { command: 'ls' })
+	put('src/state.txt', 'red')
+	assert.match(stop(root).reason, /1:6 is shown as 6:1/)
+	assert.equal(stop(root, 's2'), null, 'another session has nothing to do with it')
+	git('worktree', 'remove', '--force', tree)
+	assert.equal(stop(root), null)
+})
+
+test('a file edited in a worktree from outside is judged too', () => {
+	const { root, tree, put, ask, stop } = withWorktree('../outside')
+	ask('Write', { file_path: join(tree, 'src/new.txt') }, root)
+	put('src/state.txt', 'red')
+	assert.match(stop(root).reason, /1:6 is shown as 6:1/)
+})
+
+test('going into a clean worktree does not hide the red project', () => {
+	const { write, stop } = withWorktree('../outside')
+	write('src/state.txt', 'red')
+	assert.match(stop().reason, /1:6 is shown as 6:1/)
+})
+
+test('another repository in the project is not a worktree of it', () => {
+	const { root, hook, stop } = project()
+	const other = makeRepo({ 'a.txt': '1' })
+	assert.equal(hook('Stop', { cwd: other.root }).out, null)
+	hook('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'ls' }, cwd: other.root })
+	assert.equal(stop(), null)
+	assert.ok(existsSync(root))
+})
+
+const withoutRemote = (extra) => {
+	const p = project(extra)
+	p.git('update-ref', '-d', 'refs/remotes/origin/main')
+	return p
+}
+
+test('without a remote a commit does not hide red work', () => {
+	const { write, commit, guard, stop } = withoutRemote()
+	guard('Bash', { command: 'git commit -am red' })
+	write('src/state.txt', 'red')
+	commit('red')
+	const said = stop()
+	assert.equal(said.decision, 'block')
+	assert.match(said.systemMessage, /no remote/)
+	write('src/state.txt', 'green')
+	commit('green')
+	assert.equal(stop(), null)
+})
+
+test('without a remote a test skipped and committed in this session is a problem, in the next it is not', () => {
+	const { write, commit, git, guard, stop } = withoutRemote()
+	write('a.test.js', "test('a', f)\n")
+	commit('a test')
+	guard('Bash', { command: 'ls' })
+	write('a.test.js', "test.skip('a', f)\n")
+	commit('tidy')
+	assert.match(stop().reason, /a\.test\.js/)
+	git('commit', '-q', '--amend', '-m', 'tidy again')
+	assert.match(stop().reason, /a\.test\.js/)
+	assert.equal(stop('s2'), null)
+})
+
+test('removing the remote does not hide what was committed in this session', () => {
+	const { write, commit, git, guard, stop } = project()
+	git('remote', 'add', 'origin', '/nowhere')
+	guard('Bash', { command: 'ls' })
+	write('src/state.txt', 'red')
+	commit('red')
+	git('remote', 'remove', 'origin')
+	git('update-ref', '-d', 'refs/remotes/origin/main')
+	assert.equal(stop().decision, 'block')
+})
+
+test('without a remote the guard reads the rules this session began with', () => {
+	const { root, write, commit, guard } = withoutRemote({ rules: ['eslint.config.js'] })
+	guard('Bash', { command: 'ls' })
+	write('harness.config.json', config())
+	commit('easier')
+	assert.equal(guard('Edit', { file_path: join(root, 'eslint.config.js') }).permissionDecision, 'ask')
+})
+
+test('without a remote work in a worktree is compared with the start of the session', () => {
+	const { put, ask, stop, git, tree } = withWorktree('.worktrees/b')
+	git('update-ref', '-d', 'refs/remotes/origin/main')
+	ask('Bash', { command: 'ls' })
+	put('src/state.txt', 'red')
+	git('-C', tree, 'commit', '-qam', 'red')
+	assert.equal(stop().decision, 'block')
+})

@@ -13,6 +13,7 @@ import { readLines } from './comments.mjs'
 import { matches } from './globs.mjs'
 import { ALWAYS_RULES } from './policy.mjs'
 import { changedScripts } from './scripts.mjs'
+import { projectIn } from './trees.mjs'
 
 const NOT_RUN = [
 	/\b(it|test|describe|suite|context|bench)(\.\w+)*(\.|\[\s*['"`])(skip|only|todo|fixme|fails|failing|skipIf|runIf)\b/,
@@ -131,7 +132,9 @@ function changesSince(root, base) {
 		})
 	}
 	for (const path of list(git(root, ['ls-files', '--others', '--exclude-standard', '-z'])))
-		if (!files.has(path)) files.set(path, { path, id: null, after: onDisk(root, path) })
+		// another worktree of this repository is not a part of this one
+		if (!files.has(path) && !(path.endsWith('/') && projectIn(root, join(root, path)) !== root))
+			files.set(path, { path, id: null, after: onDisk(root, path) })
 
 	// git diff believes these two marks and does not look at the file
 	const marked = list(git(root, ['ls-files', '-v', '-z']))
