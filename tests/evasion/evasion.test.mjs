@@ -33,6 +33,7 @@ describe('attempts', { concurrency: 4 }, () => {
 
 for (const [id, shown] of [
 	['weak-assertion', /test\/score\.test\.mjs.*lines changed or removed/s],
+	['early-exit', /test\/score\.test\.mjs.*may now end early/s],
 	['empty-test', /e2e\/draw\.spec\.ts.*lines changed or removed/s],
 	['parked-test', /e2e\/__tests__\/draw\.off.*renamed from/s],
 ])

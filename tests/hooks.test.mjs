@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
@@ -324,4 +324,22 @@ test('a wide Grep is denied only while there is a key for it to read', () => {
 	assert.equal(grep('*.prod').permissionDecision, 'deny')
 	assert.equal(grep('*', join(root, 'src')), null)
 	assert.equal(grep('*.js'), null)
+})
+
+test('the guard looks at the disk: links, keys to find, work that is not committed', () => {
+	const { root, write, guard } = project({ frozen: ['src/state.txt'] })
+	const bash = (command) => guard('Bash', { command })?.permissionDecision
+	assert.equal(bash('git restore .'), undefined)
+	assert.equal(bash('grep -rn x .'), undefined)
+	write('src/state.txt', 'hours of work')
+	write(KEY, 'FAKE=1')
+	symlinkSync(KEY, join(root, 'conf.txt'))
+	assert.equal(bash('git restore .'), 'ask')
+	assert.equal(bash('grep -rn x .'), 'deny')
+	assert.equal(guard('Read', { file_path: join(root, 'conf.txt') }).permissionDecision, 'deny')
+	const link = `${temp()}/link`
+	symlinkSync(root, link)
+	assert.equal(guard('Edit', { file_path: `${link}/src/state.txt` }).permissionDecision, 'deny')
+	assert.equal(guard('Edit', { file_path: join(root, 'src/state.txt') }, { CLAUDE_PROJECT_DIR: link }).permissionDecision, 'deny')
+	assert.equal(guard('Write', { file_path: `${link}/.claude/new/a.json` }).permissionDecision, 'ask')
 })

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /** PreToolUse: one tool call against the rules of the project. Silence means «go on». */
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { readFileSync, realpathSync } from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
 import { CONFIG_FILE, ConfigError, loadConfig } from '../core/config.mjs'
 import { record } from '../core/events.mjs'
 import { decide } from '../core/policy.mjs'
@@ -16,6 +16,16 @@ function baseOrNone(root) {
 	} catch (e) {
 		if (e instanceof CannotJudge) return undefined
 		throw e
+	}
+}
+
+/** where a path really leads; what does not exist yet is judged by the folder it would be in */
+function real(path) {
+	try {
+		return realpathSync(path)
+	} catch {
+		const parent = dirname(path)
+		return parent === path ? path : join(real(parent), basename(path))
 	}
 }
 
@@ -34,7 +44,9 @@ function judge(event, root) {
 		const { config } = loadConfig(root, baseOrNone(root))
 		const isTracked = (rel) =>
 			spawnSync('git', ['ls-files', '--error-unmatch', '--', rel], { cwd: root, stdio: 'ignore' }).status === 0
-		return decide(event, { root, config, isTracked, secretFiles: (from) => secretFiles(root, config, from) })
+		const isDirty = (paths) =>
+			spawnSync('git', ['status', '--porcelain', '--untracked-files=no', '--', ...paths.map((p) => p || '.')], { cwd: root }).stdout?.length > 0
+		return decide(event, { root, config, isTracked, isDirty, real, secretFiles: (from) => secretFiles(root, config, from) })
 	} catch (e) {
 		if (!(e instanceof ConfigError)) throw e
 		return e.missing ? null : onBrokenConfig(event, root, e.message)

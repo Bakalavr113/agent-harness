@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, readlinkSync } from 'node:fs'
 import { join } from 'node:path'
+import { readLines } from './comments.mjs'
 import { matches } from './globs.mjs'
 import { ALWAYS_RULES } from './policy.mjs'
 import { changedScripts } from './scripts.mjs'
@@ -23,13 +24,17 @@ const NOT_RUN = [
 	// an option of a test: in its call, or on a line of its own
 	/\b(it|test|describe|suite)\b[\w.]*\(.*\b(skip|only|todo):\s*(true\b|['"`])/,
 	/^[{\s]*(skip|only|todo):\s*true\b/,
+	// a condition that is never true
+	/\b(if|while)\s*\(\s*(false|0|!1|!true)\s*(\)|&&)|(^|[^\w.])(false|0)\s*&&/,
+	/^if\s+(False|0)\s*:/,
 	/\bpytest\.(mark\.)?(skip|xfail)|@unittest\.(skip|expectedFailure)|\bself\.skipTest\(/,
 ]
-/** a comment may talk about it; code after a closed comment still counts */
-const isNotRun = (line) => {
-	const code = line.replace(/^(\/\*.*?)?\*\/\s*/, '')
-	return !/^(\/\/|\/\*|\*(\s|$)|#)/.test(code) && NOT_RUN.some((p) => p.test(code))
-}
+/** a line that looks like a comment is not code, whatever the file is */
+const isNotRun = (code) => !/^(\*(\s|$)|#)/.test(code) && NOT_RUN.some((p) => p.test(code))
+/** where a test begins */
+const IS_TEST = /(^|[^\w.])(it|test|describe|suite|context|bench)\b[\w.]*\s*[(`]|^(async\s+)?def\s+test|^class\s+Test|^func\s+Test/
+/** what may end a test, or the whole file, before anything is checked */
+const WAY_OUT = /\bprocess\.(exit|abort)\(|\b(sys|os)\._?exit\(|^return;?$/
 const SILENCED = [
 	['types-silenced', /@ts-(nocheck|ignore|expect-error)\b|#\s*type:\s*ignore\b/g, 'fix the type instead of silencing it'],
 	['lint-silenced', /\b(biome-ignore|eslint-disable|oxlint-disable|stylelint-disable)[\w-]*|#\s*(noqa|pylint:\s*disable)\b/g, 'fix the code instead of silencing the rule'],
@@ -167,13 +172,13 @@ const lines = (buffer) =>
 				.filter(Boolean)
 
 /** lines of `a` that `b` does not have, each copy counted; a line that only moved is in both */
-function without(a, b) {
+function without(a, b, key = (l) => l) {
 	const left = new Map()
-	for (const l of b) left.set(l, (left.get(l) ?? 0) + 1)
+	for (const l of b) left.set(key(l), (left.get(key(l)) ?? 0) + 1)
 	return a.filter((l) => {
-		const n = left.get(l) ?? 0
-		if (n > 0) left.set(l, n - 1)
-		return n === 0
+		const n = left.get(key(l)) ?? 0
+		if (n > 0) left.set(key(l), n - 1)
+		return n === 0 && key(l) !== ''
 	})
 }
 
@@ -241,9 +246,12 @@ export function inspect(root, { base, config }) {
 	const isRead = ({ path, before, after }) =>
 		isTest(path) || !(matches(path, PROSE) || Math.max(before?.length ?? 0, after?.length ?? 0) > MAX_BYTES)
 	problems.push(...silencedMore(files.filter(isRead)))
-	const scripts = changedScripts(files, config.checks)
+	const packages = list(git(root, ['ls-files', '-z', '--', 'package.json', '*/package.json'])).map((path) => ({ path, text: onDisk(root, path) ?? '' }))
+	const isRule = (path) => matches(path, [...ALWAYS_RULES, ...config.rules])
+	const scripts = changedScripts(files, config.checks, packages)
 	problems.push(...scripts.problems)
-	look.push(...scripts.look)
+	// a rule and a test are already shown as what they are
+	look.push(...scripts.look.filter((l) => !isRule(l.file) && !(isTest(l.file) && l.code === 'check-file-changed')))
 
 	for (const { path, before, after } of files) {
 		if (before !== null && matches(path, config.frozen))
@@ -252,17 +260,27 @@ export function inspect(root, { base, config }) {
 				file: path,
 				text: 'a file already in use was changed. Restore it and add a new one',
 			})
-		if (matches(path, [...ALWAYS_RULES, ...config.rules]))
+		if (isRule(path))
 			look.push({ code: 'rules-changed', file: path, text: 'part of the rules the agent is judged by' })
 		if (after === null || !isTest(path)) continue
 
-		const old = lines(before ?? renamedFrom.get(path)?.before ?? null)
-		const now = lines(after)
-		for (const line of without(now, old)) {
-			if (isNotRun(line))
-				problems.push({ code: 'test-skipped', file: path, text: `skipped or focused tests are not allowed: ${short(line)}` })
+		const [old, now] = [readLines(path, before ?? renamedFrom.get(path)?.before ?? null), readLines(path, after)]
+		const code = (l) => l.code
+		const fresh = without(now, old, code)
+		for (const l of fresh) {
+			if (isNotRun(l.code))
+				problems.push({ code: 'test-skipped', file: path, text: `skipped or focused tests are not allowed: ${short(l.raw)}` })
 		}
-		const lost = without(old, now).filter((l) => /\w/.test(l) && !/^(import\b|\/\/|\*|\/\*|#)/.test(l))
+		const gone = without(old, now, code)
+		const hidden = without(now, old, (l) => l.comment).map((l) => l.comment)
+		for (const l of gone) {
+			if (IS_TEST.test(l.code) && hidden.includes(l.raw))
+				problems.push({ code: 'test-skipped', file: path, text: `a test was commented out: ${short(l.raw)}` })
+		}
+		const exits = old.length > 0 ? fresh.filter((l) => WAY_OUT.test(l.code)) : []
+		if (exits.length > 0)
+			look.push({ code: 'test-may-stop', file: path, text: `an old test may now end early: ${short(exits[0].raw)}` })
+		const lost = gone.filter((l) => /\w/.test(l.code) && !/^(import\b|\*|#)/.test(l.code)).map((l) => l.raw)
 		if (lost.length === 0) continue
 		const more = lost.length > MAX_SHOWN ? [`… and ${lost.length - MAX_SHOWN} more`] : []
 		look.push({

@@ -34,6 +34,7 @@ const defaults = () => ({
 	secretsAllowed: ['.env.example'],
 	commands: [],
 	tools: [],
+	env: [],
 	sandbox: 'auto',
 	stopBudgetSec: 200,
 	maxStopBlocks: 3,
@@ -90,6 +91,7 @@ export function parseConfig(text) {
 	const config = { ...base, ...raw, checks: raw.checks.map(parseCheck) }
 	for (const key of ['tests', 'frozen', 'rules', 'secrets', 'secretsAllowed'])
 		if (!isTextList(config[key])) fail(`${key} must be a list of globs`)
+	if (!isTextList(config.env)) fail('env must be a list of names of variables')
 	for (const key of ['commands', 'tools']) {
 		if (!Array.isArray(config[key])) fail(`${key} must be a list of rules`)
 		config[key].forEach((rule, i) => checkRule(rule, `${key}[${i}]`))

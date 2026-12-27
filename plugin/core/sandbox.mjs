@@ -8,9 +8,9 @@ import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { matches, normal } from './globs.mjs'
+import { HOME_KEYS } from './keys.mjs'
 
 const SEATBELT = '/usr/bin/sandbox-exec'
-const HOME_KEYS = ['.ssh', '.aws', '.gnupg', '.config/gcloud', '.config/gh', '.netrc']
 /** what decides how the agent and the next checks behave */
 const GUARDS = ['.claude', '.github', 'harness.config.json', '.git/hooks', '.git/config']
 /** published code and git's own store: large, and not where a project keeps its keys */

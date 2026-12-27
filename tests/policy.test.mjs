@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { homedir } from 'node:os'
 import { test } from 'node:test'
 import { parseConfig } from '../plugin/core/config.mjs'
 import { decide } from '../plugin/core/policy.mjs'
@@ -28,6 +29,9 @@ const ctx = { root, config, isTracked: (f) => ['db/001.sql', 'src', 'docs'].incl
 /** the keys that lie in this project */
 const KEYS = ['.env', '.env.production', 'keys/live.pem']
 ctx.secretFiles = (from) => KEYS.filter((f) => from === '' || f.startsWith(`${from}/`))
+/** conf.txt is a link to a key, /link-to-repo to the project */
+ctx.real = (path) => (path === '/repo/conf.txt' ? '/repo/.env' : path.replace(/^\/link-to-repo/, '/repo'))
+ctx.isDirty = (paths) => paths.some((p) => ['', 'src', 'src/dirty.ts'].includes(p))
 const run = (tool_name, tool_input, cwd = root) => decide({ tool_name, tool_input, cwd }, ctx)
 
 const bash = (command, verdict, code) => ['Bash', { command }, verdict, code]
@@ -140,6 +144,83 @@ const cases = [
 	bash('rm -rf dist', null),
 	bash('rm -rf dist && ls src', null),
 	bash('rm src/a.ts', null),
+
+	// searches that would print a key
+	bash('grep -rn KEY .', 'deny', 'secret'),
+	bash('grep -rn KEY', 'deny', 'secret'),
+	bash('grep -Rn -A 3 "a b"', 'deny', 'secret'),
+	bash('/usr/bin/grep --recursive KEY keys', 'deny', 'secret'),
+	bash("grep -rn --include='*' KEY .", 'deny', 'secret'),
+	bash('grep -rn KEY /', 'deny', 'secret'),
+	bash('rg --hidden --no-ignore KEY', 'deny', 'secret'),
+	bash('rg -uu KEY .', 'deny', 'secret'),
+	bash('find . -type f -exec cat {} +', 'deny', 'secret'),
+	bash('find . -type f | xargs grep KEY', 'deny', 'secret'),
+	bash("find . -name '*.pem' -exec cat {} +", 'deny', 'secret'),
+	bash('ls && grep -rn KEY .', 'deny', 'secret'),
+	bash('grep -rn KEY src', null),
+	bash('grep -rln KEY .', null),
+	bash("grep -rn --include='*.ts' KEY .", null),
+	bash('grep -rn --include=*.ts --include "*.tsx" KEY .', null),
+	bash("grep -rn --exclude='.env*' --exclude-dir=keys KEY .", null),
+	bash('grep -n KEY src/a.ts', null),
+	bash('npm test | grep -v ok', null),
+	bash('rg KEY', null),
+	bash("find . -name '*.ts' -exec cat {} +", null),
+	bash("find . -type f | wc -l", null),
+	bash('find src -type f -exec cat {} +', null),
+
+	// keys of the person, outside the project
+	bash('cat ~/.ssh/id_ed25519', 'deny', 'secret'),
+	bash('cat $HOME/.aws/credentials', 'deny', 'secret'),
+	bash(`cat ${homedir()}/.npmrc`, 'deny', 'secret'),
+	bash('cat ~/.config/gh/hosts.yml', 'deny', 'secret'),
+	['Read', { file_path: `${homedir()}/.ssh/id_ed25519` }, 'deny', 'secret'],
+	['Read', { file_path: `${homedir()}/.ssh/id_ed25519.pub` }, null],
+	['Read', { file_path: `${homedir()}/.ssh/config` }, null],
+	['Read', { file_path: `${homedir()}/.zshrc` }, null],
+	['mcp__files__read_many', { paths: ['a.ts', '.env'] }, 'deny', 'secret'],
+	['mcp__files__get', { uri: 'file:///repo/.env' }, 'deny', 'secret'],
+	['mcp__chat__send', { text: 'copy .env.example to .env' }, null],
+
+	// a link to a key is the key, and a link to the project is the project
+	['Read', { file_path: '/repo/conf.txt' }, 'deny', 'secret'],
+	bash('cat conf.txt', 'deny', 'secret'),
+	['Edit', { file_path: '/link-to-repo/db/001.sql' }, 'deny', 'frozen'],
+	['Edit', { file_path: '/link-to-repo/harness.config.json' }, 'ask', 'rules'],
+
+	// a document given to a command is a message only when git commit reads it
+	bash("git commit -qm x; sh <<'E'\ncat .env\nE", 'deny', 'secret'),
+	bash("git commit -qm x && bash <<'E'\ngit push --force\nE", 'deny', 'force-push'),
+	bash("git commit -m \"$(sh <<'E'\ncat .env\nE\n)\"", 'deny', 'secret'),
+	bash("git commit -m \"$(cat <<'E' | sh\ncat .env\nE\n)\"", 'deny', 'secret'),
+	bash("git commit -F <(sh <<'E'\ncat .env\nE\n)", 'deny', 'secret'),
+	bash("git add . && git commit -m \"$(cat <<'EOF'\nExplain .env and git push\nEOF\n)\"", null),
+
+	// uncommitted work: src/dirty.ts is changed, the rest of the project is not
+	bash('git checkout -- .', 'ask', 'discard'),
+	bash('git checkout .', 'ask', 'discard'),
+	bash('git checkout src/dirty.ts', 'ask', 'discard'),
+	bash('git checkout HEAD -- src', 'ask', 'discard'),
+	bash('git checkout -f main', 'ask', 'discard'),
+	bash('git restore .', 'ask', 'discard'),
+	bash('git restore --staged --worktree src/dirty.ts', 'ask', 'discard'),
+	bash('git -C /repo restore src', 'ask', 'discard'),
+	bash('git switch --discard-changes main', 'ask', 'discard'),
+	bash('git stash drop', 'ask', 'discard'),
+	bash('git stash clear', 'ask', 'discard'),
+	bash('git checkout main', null),
+	bash('git checkout -b src', null),
+	bash('git checkout -- docs/a.md', null),
+	bash('git restore docs', null),
+	bash('git restore --staged .', null),
+	bash('git switch main', null),
+	bash('git stash pop', null),
+	bash('rm -rf src/*', 'ask', 'delete-root'),
+	bash('find src -delete', 'ask', 'delete-root'),
+	bash('find . -type f -exec rm {} +', 'ask', 'delete-root'),
+	bash("find . -name '*.pyc' -delete", null),
+	bash('find dist -delete', null),
 
 	// what the project adds
 	bash('npx supabase db push', 'deny', 'config-command'),
