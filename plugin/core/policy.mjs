@@ -8,10 +8,10 @@ import { basename, isAbsolute, join, matchesGlob, relative, resolve } from 'node
 import { CONFIG_FILE } from './config.mjs'
 import { matches, normal } from './globs.mjs'
 import { isHomeKey } from './keys.mjs'
-import { discards, searches, withoutExcluded } from './shell.mjs'
+import { discards, searches, withoutExcluded, withoutText } from './shell.mjs'
 
 /** what judges the agent is always a person's call, whatever the project lists */
-export const ALWAYS_RULES = [`/${CONFIG_FILE}`, '.claude/**', '.github/**']
+export const ALWAYS_RULES = [`/${CONFIG_FILE}`, '.claude/**', '.github/**', '/.git/harness/**']
 
 export const READ_ONLY = ['Read', 'Grep', 'Glob']
 const GIT = String.raw`\bgit\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*`
@@ -21,18 +21,32 @@ const COMMANDS = [
 	['deny', 'force-push', new RegExp(`${GIT}push\\b${SAME}(\\s--force(?!-with-lease)\\b|\\s-\\w*f|\\s\\+\\S)`), 'Force push rewrites what others already have.'],
 	['deny', 'pipe-shell', /\b(curl|wget)\b[^;&\n]*\|\s*(sudo\s+)?(ba|z|da)?sh\b/, 'Download the script, read it, then run it.'],
 	['deny', 'pipe-shell', /\b(ba|z|da)?sh\s+(-\w+\s+)?["']?(<|\$)\(\s*(curl|wget)\b/, 'Download the script, read it, then run it.'],
-	['ask', 'push', new RegExp(`(${GIT}(push|merge)|\\bgh\\s+pr\\s+merge)(?=\\s|$)`), 'Pushing and merging need the owner to say yes.'],
+	['ask', 'push', new RegExp(`(${GIT}(push|merge(?!\\s+--(abort|quit)\\b))|\\bgh\\s+pr\\s+merge)(?=\\s|$)`), 'Pushing and merging need the owner to say yes.'],
+	['ask', 'approve', /\bharness(\.mjs)?\b["']?\s[^;&|\n]*\bapprove\b|\bharness(\.mjs)?["']?\s+approve\b/, 'This accepts a deleted or skipped test, or a changed script of a check. Agree only if it was your decision.'],
 	['ask', 'discard', new RegExp(`${GIT}(reset\\s+${SAME}--hard|clean\\s+${SAME}-\\w*f|stash\\s+(drop|clear)\\b)`), 'This throws away uncommitted work.'],
 ]
 
 /**
- * The text of a commit message is not a command; only forms where the shell expands nothing are cut,
- * and only a document that git commit itself reads, or `cat` for it, not one given to a shell nearby.
+ * Text that is only written down is not a command: a message for git or gh, a document for `cat`.
+ * Only forms where the shell expands nothing are cut, and only a document that this very command
+ * reads, not one given to a shell nearby.
  */
+const TAKES_TEXT = String.raw`\b(?:git\s+(?:commit|tag)|gh\s+(?:pr|issue|release)\s+\w+)\b`
+const MESSAGE = new RegExp(String.raw`(${TAKES_TEXT})((?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|[^"';&|\n])*)`, 'g')
+const OPTION = /(\s(?:-\w*m|--message|--body|--title|--notes|--subject)(?:\s+|=))(?:"(?:[^"$`\\]|\\[\s\S])*"|'[^']*')/g
+const GH_OPTION = /(\s-[btn]\s+)(?:"(?:[^"$`\\]|\\[\s\S])*"|'[^']*')/g
+const DOCUMENT = new RegExp(String.raw`(${TAKES_TEXT}(?:[^\n;&|\`$(<]|\$\((?=cat\s))*<<\s*(['"])(\w+)\2(?![^\n]*[|>])[^\n]*\n)[\s\S]*?\n\3(?=\n|$)`, 'g')
+/** a document written to a file that no shell runs */
+const PAGE = String.raw`(?:>>?\s*[\w./-]+\.(?:md|txt|rst|json|ya?ml|html|css)[ \t]*)?`
+const WRITTEN = new RegExp(String.raw`((?:^|[;&\n])\s*cat\s+${PAGE}<<\s*(['"])(\w+)\2[ \t]*${PAGE}\n)[\s\S]*?\n\3(?=\n|$)`, 'g')
 const withoutMessages = (cmd) =>
 	cmd
-		.replace(/(\bgit commit\b(?:[^\n;&|`$(<]|\$\((?=cat\s))*<<\s*(['"])(\w+)\2(?![^\n]*[|>])[^\n]*\n)[\s\S]*?\n\3(?=\n|$)/g, '$1')
-		.replace(/(\bgit commit\b[^\n;&|]*?\s-\w*m\s+)("[^"$`\\]*"|'[^']*')/g, '$1""')
+		.replace(DOCUMENT, '$1')
+		.replace(WRITTEN, '$1')
+		.replace(MESSAGE, (_, head, tail) => {
+			const cut = tail.replace(OPTION, '$1""')
+			return head + (head.startsWith('gh') ? cut.replace(GH_OPTION, '$1""') : cut)
+		})
 
 const words = (text) => text.split(/[\s"'`=;|&<>(){},:@$]+/).filter(Boolean)
 const withoutQuotes = (cmd) => cmd.replace(/"[^"]*"|'[^']*'/g, ' ')
@@ -117,21 +131,22 @@ export function decide(event, { root, config, isTracked, isDirty, secretFiles, r
 	}
 	return found.find((f) => f.verdict === 'deny') ?? found[0] ?? null
 
-	function shell(cmd) {
+	function shell(written) {
+		const cmd = withoutText(written)
 		// the shell opens only patterns outside quotes, and its `*` skips names with a dot, as matchesGlob does
 		const open = withoutQuotes(withoutExcluded(cmd)).split(/[\s=;|&<>():@$]+/).filter(isPattern)
 		const names = guessed()
 		const hit = words(withoutExcluded(cmd)).find(isKey) ?? open.find((w) => names.some((n) => matchesGlob(n, w.replace(/^\.\//, ''))))
 		if (hit) secret(hit)
 
-		for (const { paths, only, except, reads, deletes } of searches(cmd)) {
+		for (const { paths, only, except, reads, deletes } of searches(written)) {
 			const isNamed = (file, globs) => matches(file, globs.map((g) => g.replace(/^\.\//, ''))) || matches(basename(file), globs)
 			const found = reads ? paths.flatMap(keysUnder) : []
 			const key = found.find((f) => (only.length === 0 || isNamed(f, only)) && !(except.length > 0 && isNamed(f, except)))
 			if (key) add('deny', 'secret', `This also prints ${key}, which holds keys. Search one folder, name the kind of files, or leave it out: grep --exclude='${basename(key)}'.`)
 			if (deletes && only.length === 0 && paths.some(isWholeFolder)) add('ask', 'delete-root', 'This deletes a whole project folder.')
 		}
-		if (discards(cmd).some((path) => isDirty([fromRoot(path)], rootOf(absolute(path))))) add('ask', 'discard', 'This throws away uncommitted work.')
+		if (discards(written).some((path) => isDirty([fromRoot(path)], rootOf(absolute(path))))) add('ask', 'discard', 'This throws away uncommitted work.')
 
 		for (const [verdict, code, pattern, reason] of COMMANDS) if (pattern.test(cmd)) add(verdict, code, reason)
 

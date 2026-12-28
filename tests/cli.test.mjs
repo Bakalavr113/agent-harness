@@ -80,6 +80,8 @@ test('what cannot be judged is 2 with a reason, not a stack trace', () => {
 	cannotJudge(harness(root, 'verify', '--only', 'nothing'), /integrity|checks/)
 	cannotJudge(harness(root, 'verify', '--fast'), /--fast/)
 	cannotJudge(harness(root, 'check'), /harness verify/)
+	cannotJudge(harness(root, 'approve'), /name the file/)
+	cannotJudge(harness(root, 'approve', 'src/a.ts'), /src\/a\.ts/)
 	cannotJudge(harness(root, 'verify', '--base', 'origin/dev'), /origin\/dev/)
 	git('checkout', '-q', '--orphan', 'other')
 	git('commit', '-q', '-m', 'no common history')

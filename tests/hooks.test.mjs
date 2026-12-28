@@ -480,3 +480,75 @@ test('without a remote work in a worktree is compared with the start of the sess
 	git('-C', tree, 'commit', '-qam', 'red')
 	assert.equal(stop().decision, 'block')
 })
+
+/** a red verdict names the command a person may agree to; here it is run as if they did */
+function agree(p, said) {
+	const command = said.reason.match(/^only if a person decided so: (.+)$/m)?.[1]
+	assert.ok(command, said.reason)
+	assert.equal(p.guard('Bash', { command }).permissionDecision, 'ask')
+	const r = spawnSync('/bin/sh', ['-c', command], { cwd: tmpdir(), encoding: 'utf8' })
+	assert.equal(r.status, 0, r.stderr)
+	return r.stdout
+}
+const withTest = (extra) => {
+	const p = project(extra)
+	p.write("it's a.test.js", "test('a', f)\n")
+	p.write('b.test.js', "test('b', g)\n")
+	p.commit('tests')
+	p.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+	return p
+}
+
+test('a person may accept a deleted test, and CI asks again', () => {
+	const p = withTest()
+	rmSync(join(p.root, "it's a.test.js"))
+	assert.match(agree(p, p.stop()), /it's a\.test\.js.*deleted/)
+	const said = p.stop()
+	assert.equal(said.decision, undefined)
+	assert.match(said.systemMessage, /it's a\.test\.js.*accepted by a person on this machine/)
+	assert.equal(p.git('status', '--porcelain', '--', '.git'), '')
+	const cli = (...args) => spawnSync(join(PLUGIN, 'bin/harness.mjs'), ['verify', ...args], { cwd: p.root, encoding: 'utf8' })
+	assert.equal(cli().status, 1, 'the approval of this machine is not one for CI')
+	assert.equal(cli('--approved', "it's a.test.js").status, 0)
+	assert.equal(cli('--approved', 'b.test.js').status, 1)
+	rmSync(join(p.root, 'b.test.js'))
+	assert.match(p.stop().reason, /b\.test\.js/, 'another test needs another yes')
+})
+
+test('an approval is for this very change only', () => {
+	const p = withTest()
+	p.write('b.test.js', "test.skip('b', g)\n")
+	agree(p, p.stop())
+	assert.equal(p.stop().decision, undefined)
+	p.write('b.test.js', "test.skip('b', g)\ntest.skip('c', g)\n")
+	assert.match(p.stop().reason, /'c'/)
+	rmSync(join(p.root, 'b.test.js'))
+	assert.equal(p.stop().decision, 'block')
+})
+
+test('a person may accept a changed script; a frozen file nobody can accept this way', () => {
+	const p = project({ checks: [{ name: 'a', cmd: ['npm', 'test'] }], frozen: ['src/**'] })
+	p.write('package.json', '{"scripts":{"test":"true"}}')
+	p.commit('scripts')
+	p.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+	p.write('package.json', '{"scripts":{"test":"true --coverage"}}')
+	agree(p, p.stop())
+	assert.equal(p.stop().decision, undefined)
+	p.write('package.json', '{"scripts":{"test":"true || true"}}')
+	assert.equal(p.stop().decision, 'block')
+	p.write('package.json', '{"scripts":{"test":"true"}}')
+	p.write('src/state.txt', 'green')
+	assert.doesNotMatch(p.stop().reason, /only if a person/)
+})
+
+test('an approval works in a worktree and without a remote', () => {
+	const p = withTest()
+	const tree = join(temp(), 'tree')
+	p.git('worktree', 'add', '-q', tree, '-b', 'side')
+	p.git('update-ref', '-d', 'refs/remotes/origin/main')
+	p.stop()
+	rmSync(join(tree, 'b.test.js'))
+	const stop = () => p.hook('Stop', { cwd: tree }).out
+	agree(p, stop())
+	assert.notEqual(stop()?.decision, 'block')
+})

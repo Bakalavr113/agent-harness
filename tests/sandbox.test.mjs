@@ -78,6 +78,7 @@ test('live: a check cannot reach keys, the network, the home folder or its own g
 		'.claude/settings.json': '{}',
 		'harness.config.json': '{}',
 	})
+	mkdirSync(join(root, '.git/harness'))
 	const outside = realpathSync(mkdtempSync(join(tmpdir(), 'harness-outside-')))
 	const socket = `/tmp/harness-probe-${process.pid}.sock`
 	const server = createServer((c) => c.end()).listen(socket)
@@ -111,7 +112,7 @@ console.log(JSON.stringify({
 	},
 	writes: {
 		home: put(homedir() + '/harness-probe.tmp'), agent: put('.claude/settings.json'), config: put('harness.config.json'),
-		hook: put('.git/hooks/pre-commit'), gitConfig: put('.git/config'), movedGit: mv('.git', 'g'),
+		hook: put('.git/hooks/pre-commit'), gitConfig: put('.git/config'), approval: put('.git/harness/approvals.json'), movedGit: mv('.git', 'g'),
 	},
 }))`,
 		)
