@@ -1,0 +1,16 @@
+# Only for the trial: the harness judges a pull request to its own repository.
+name: trial
+on:
+  pull_request:
+    branches: [trial/base]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  gate:
+    uses: ./.github/workflows/gate.yml
+    with:
+      harness-repository: Bakalavr113/agent-harness
+      harness-ref: 526dda7592c84457d640d687b4424d123f2bf921

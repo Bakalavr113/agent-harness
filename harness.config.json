@@ -1,0 +1,4 @@
+{
+	"version": 1,
+	"checks": [{ "name": "config and globs", "cmd": ["node", "--test", "tests/config.test.mjs", "tests/globs.test.mjs"] }]
+}
