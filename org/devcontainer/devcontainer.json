@@ -1,0 +1,14 @@
+{
+	"name": "agent-harness",
+	"build": { "dockerfile": "Dockerfile" },
+	"remoteUser": "node",
+	"runArgs": [
+		"--security-opt=seccomp=unconfined",
+		"--security-opt=apparmor=unconfined",
+		"--security-opt=systempaths=unconfined"
+	],
+	"mounts": ["source=claude-config-${devcontainerId},target=/home/node/.claude,type=volume"],
+	"containerEnv": { "CLAUDE_CONFIG_DIR": "/home/node/.claude", "DISABLE_AUTOUPDATER": "1" },
+	"workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind",
+	"workspaceFolder": "/workspace"
+}

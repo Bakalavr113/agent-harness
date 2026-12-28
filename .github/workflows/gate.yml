@@ -1,0 +1,113 @@
+# The final verdict on a pull request, with the rules of the base branch.
+#   integrity  reads the change and runs nothing from it, so the change cannot fake the answer
+#   checks     runs the checks of the project, that is code of the pull request
+# Call it from a workflow the pull request cannot edit: see org/rollout.md.
+name: gate
+on:
+  workflow_call:
+    inputs:
+      harness-repository:
+        description: owner/name of the harness
+        type: string
+        required: true
+      harness-ref:
+        description: full SHA of a commit of the harness
+        type: string
+        required: true
+      setup:
+        description: command that installs what the checks need, for example npm ci
+        type: string
+        default: ''
+      node-version:
+        type: string
+        default: '22'
+    secrets:
+      harness-token:
+        description: read access to the harness, only when its repository is private
+        required: false
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  integrity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: pr
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.harness-repository }}
+          ref: ${{ inputs.harness-ref }}
+          token: ${{ secrets.harness-token || github.token }}
+          path: harness
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: What a person accepted in a review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          gh api --paginate --slurp "repos/$REPO/pulls/$PR/reviews?per_page=100" > reviews.json
+          node harness/plugin/bin/approved.mjs < reviews.json | tee approved.txt
+      - name: Integrity
+        working-directory: pr
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          args=()
+          while IFS= read -r file; do args+=("--approved=$file"); done < ../approved.txt
+          ../harness/plugin/bin/harness.mjs verify --only integrity --base "origin/$BASE_REF" "${args[@]}"
+
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: pr
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node-version }}
+      - name: Remember the base before any code of the pull request runs
+        id: base
+        working-directory: pr
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: echo "sha=$(git merge-base HEAD "origin/$BASE_REF")" >> "$GITHUB_OUTPUT"
+      - name: Let bubblewrap start
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
+          key=kernel.apparmor_restrict_unprivileged_userns
+          if sysctl -n "$key" >/dev/null 2>&1; then sudo sysctl -w "$key=0"; fi
+      - name: Setup
+        if: inputs.setup != ''
+        working-directory: pr
+        env:
+          SETUP: ${{ inputs.setup }}
+        run: bash -euo pipefail -c "$SETUP"
+      # only now, so that the setup could not change it
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.harness-repository }}
+          ref: ${{ inputs.harness-ref }}
+          token: ${{ secrets.harness-token || github.token }}
+          path: harness
+          persist-credentials: false
+      - name: Checks
+        working-directory: pr
+        env:
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+        run: ../harness/plugin/bin/harness.mjs verify --only checks --base "$BASE_SHA"
