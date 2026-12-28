@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /** PreToolUse: one tool call against the rules of the project. Silence means «go on». */
-import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { CONFIG_FILE, ConfigError, loadConfig } from '../core/config.mjs'
 import { record } from '../core/events.mjs'
+import { runGit } from '../core/git.mjs'
 import { ofSession } from '../core/memory.mjs'
 import { decide, READ_ONLY } from '../core/policy.mjs'
 import { secretFiles } from '../core/sandbox.mjs'
@@ -66,9 +66,9 @@ function judge(event, project, root = projectIn(project, pathOf(event) ?? event.
 	try {
 		const { config } = loadConfig(root, baseOrNone(root, start))
 		const isTracked = (rel) =>
-			spawnSync('git', ['ls-files', '--error-unmatch', '--', rel], { cwd: root, stdio: 'ignore' }).status === 0
+			runGit(root, ['ls-files', '--error-unmatch', '--', rel], { stdio: 'ignore' }).status === 0
 		const isDirty = (paths, where) =>
-			spawnSync('git', ['status', '--porcelain', '--untracked-files=no', '--', ...paths.map((p) => p || '.')], { cwd: where }).stdout?.length > 0
+			runGit(where, ['status', '--porcelain', '--untracked-files=no', '--', ...paths.map((p) => p || '.')]).stdout?.length > 0
 		const rootOf = (path) => projectIn(project, path)
 		return decide(event, { root, config, isTracked, isDirty, real, rootOf, secretFiles: (from, where) => secretFiles(where, config, from) })
 	} catch (e) {

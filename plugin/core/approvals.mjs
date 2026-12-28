@@ -7,13 +7,13 @@
  * Known limit: agent and person are one user here. The guard asks before `approve` and before a
  * change of this file, but a hidden command can write it.
  */
-import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { runGit } from './git.mjs'
 import { sha } from './memory.mjs'
 
 function placeOf(root) {
-	const r = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir', '--show-prefix'], { cwd: root, encoding: 'utf8' })
+	const r = runGit(root, ['rev-parse', '--path-format=absolute', '--git-common-dir', '--show-prefix'])
 	if (r.status !== 0) throw new Error(`git rev-parse failed: ${r.stderr?.trim()}`)
 	const [common, prefix = ''] = r.stdout.split('\n')
 	return { file: join(common, 'harness/approvals.json'), prefix }
