@@ -5,11 +5,11 @@
  *
  * Known limit: a frozen file that was both added and edited on this branch is new, its edits are allowed.
  */
-import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync, readlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { readLines } from './comments.mjs'
+import { runGit } from './git.mjs'
 import { matches } from './globs.mjs'
 import { sha } from './memory.mjs'
 import { ALWAYS_RULES } from './policy.mjs'
@@ -32,12 +32,7 @@ const MAX_SHOWN = 3
 const MAX_BYTES = 2_000_000
 
 function git(root, args, input) {
-	const r = spawnSync('git', args, {
-		cwd: root,
-		input,
-		maxBuffer: 1024 * 1024 * 1024,
-		env: { ...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_OPTIONAL_LOCKS: '0' },
-	})
+	const r = runGit(root, args, { input, maxBuffer: 1024 * 1024 * 1024, encoding: 'buffer' })
 	if (r.error) throw r.error
 	if (r.status !== 0) throw new Error(`git ${args[0]} failed: ${r.stderr.toString().trim()}`)
 	return r.stdout
@@ -80,7 +75,7 @@ function onDisk(root, path) {
 function readObjects(root, ids) {
 	const found = new Map()
 	if (ids.length === 0) return found
-	const out = git(root, ['cat-file', '--batch'], `${ids.join('\n')}\n`)
+	const out = git(root, ['cat-file', '--batch'], Buffer.from(`${ids.join('\n')}\n`))
 	let at = 0
 	for (const id of ids) {
 		const end = out.indexOf(10, at)

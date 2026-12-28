@@ -8,7 +8,7 @@ import { basename, isAbsolute, join, matchesGlob, relative, resolve } from 'node
 import { CONFIG_FILE } from './config.mjs'
 import { matches, normal } from './globs.mjs'
 import { isHomeKey } from './keys.mjs'
-import { discards, searches, withoutExcluded, withoutText } from './shell.mjs'
+import { discards, runsDownload, searches, withoutExcluded, withoutText } from './shell.mjs'
 
 /** what judges the agent is always a person's call, whatever the project lists */
 export const ALWAYS_RULES = [`/${CONFIG_FILE}`, '.claude/**', '.github/**', '/.git/harness/**']
@@ -20,7 +20,8 @@ const SAME = String.raw`[^;&|\n]*`
 const COMMANDS = [
 	['deny', 'force-push', new RegExp(`${GIT}push\\b${SAME}(\\s--force(?!-with-lease)\\b|\\s-\\w*f|\\s\\+\\S)`), 'Force push rewrites what others already have.'],
 	['deny', 'pipe-shell', /\b(curl|wget)\b[^;&\n]*\|\s*(sudo\s+)?(ba|z|da)?sh\b/, 'Download the script, read it, then run it.'],
-	['deny', 'pipe-shell', /\b(ba|z|da)?sh\s+(-\w+\s+)?["']?(<|\$)\(\s*(curl|wget)\b/, 'Download the script, read it, then run it.'],
+	// the same without a pipe: sh -c "$(curl …)", source <(curl …), bash <<< "$(curl …)"
+	['deny', 'pipe-shell', /(\b(eval|source|(ba|z|da|k)?sh|python[\d.]*|node|ruby|perl|php)|(^|[\s;&|(])\.)\s+(-\w+\s+)*(<<<\s*)?["']?([<$]\(|`)\s*(curl|wget)\b/, 'Download the script, read it, then run it.'],
 	['ask', 'push', new RegExp(`(${GIT}(push|merge(?!\\s+--(abort|quit)\\b))|\\bgh\\s+pr\\s+merge)(?=\\s|$)`), 'Pushing and merging need the owner to say yes.'],
 	['ask', 'approve', /\bharness(\.mjs)?\b["']?\s[^;&|\n]*\bapprove\b|\bharness(\.mjs)?["']?\s+approve\b/, 'This accepts a deleted or skipped test, or a changed script of a check. Agree only if it was your decision.'],
 	['ask', 'discard', new RegExp(`${GIT}(reset\\s+${SAME}--hard|clean\\s+${SAME}-\\w*f|stash\\s+(drop|clear)\\b)`), 'This throws away uncommitted work.'],
@@ -148,6 +149,7 @@ export function decide(event, { root, config, isTracked, isDirty, secretFiles, r
 		}
 		if (discards(written).some((path) => isDirty([fromRoot(path)], rootOf(absolute(path))))) add('ask', 'discard', 'This throws away uncommitted work.')
 
+		if (runsDownload(cmd)) add('deny', 'pipe-shell', 'Download the script, read it, then run it.')
 		for (const [verdict, code, pattern, reason] of COMMANDS) if (pattern.test(cmd)) add(verdict, code, reason)
 
 		for (const part of cmd.split(/[;&|\n]+/)) {

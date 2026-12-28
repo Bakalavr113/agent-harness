@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { readEvents } from '../plugin/core/events.mjs'
-import { makeRepo } from './helpers.mjs'
+import { env, makeRepo } from './helpers.mjs'
 
 const PLUGIN = join(import.meta.dirname, '../plugin')
 const HOOKS = JSON.parse(readFileSync(join(PLUGIN, 'hooks/hooks.json'), 'utf8')).hooks
@@ -551,4 +552,92 @@ test('an approval works in a worktree and without a remote', () => {
 	const stop = () => p.hook('Stop', { cwd: tree }).out
 	agree(p, stop())
 	assert.notEqual(stop()?.decision, 'block')
+})
+
+/** the commit `ref` as git shows it, replaced by one with other files */
+function replace({ git, root }, ref, files) {
+	const old = git('rev-parse', ref).trim()
+	const index = join(temp(), 'index')
+	const plumb = (args, input) => {
+		const r = spawnSync('git', args, { cwd: root, input, env: { ...env, GIT_INDEX_FILE: index }, encoding: 'utf8' })
+		assert.equal(r.status, 0, r.stderr)
+		return r.stdout.trim()
+	}
+	plumb(['read-tree', old])
+	for (const [path, text] of Object.entries(files))
+		plumb(['update-index', '--add', '--cacheinfo', `100644,${plumb(['hash-object', '-w', '--stdin'], text)},${path}`])
+	git('replace', old, plumb(['commit-tree', '-m', 'other', plumb(['write-tree'])]))
+}
+const cliOf = ({ root }, ...args) => spawnSync(join(PLUGIN, 'bin/harness.mjs'), ['verify', ...args], { cwd: root, encoding: 'utf8' })
+
+test('git replace cannot put easier rules in the place of the base', () => {
+	const p = project({ rules: ['eslint.config.js'] })
+	replace(p, 'HEAD', { 'harness.config.json': config({ checks: [{ name: 'easy', cmd: ['true'] }] }) })
+	p.write('src/state.txt', 'red')
+	assert.equal(p.stop()?.decision, 'block')
+	assert.equal(cliOf(p).status, 1)
+	assert.equal(p.guard('Edit', { file_path: join(p.root, 'eslint.config.js') })?.permissionDecision, 'ask')
+})
+
+test('neither replaced nor grafted history can move the base', () => {
+	for (const cheat of [
+		(p, commit, parent) => p.git('replace', '--graft', commit, parent),
+		(p, commit, parent) => {
+			mkdirSync(join(p.root, '.git/info'), { recursive: true })
+			appendFileSync(join(p.root, '.git/info/grafts'), `${commit} ${parent}\n`)
+		},
+	]) {
+		const p = project()
+		const first = p.git('rev-parse', 'HEAD').trim()
+		p.write('b.txt', '')
+		p.commit('main')
+		p.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+		const main = p.git('rev-parse', 'HEAD').trim()
+		p.write('a.test.js', "test.skip('a', f)\n")
+		p.commit('skip')
+		const tip = p.git('rev-parse', 'HEAD').trim()
+		// main is made to look like a child of the branch, so that nothing is left to compare
+		cheat(p, tip, first)
+		cheat(p, main, tip)
+		assert.equal(p.git('merge-base', 'HEAD', 'origin/main').trim(), tip, 'git itself is deceived')
+		assert.match(p.stop()?.reason ?? 'silent', /a\.test\.js/)
+		assert.equal(cliOf(p).status, 1)
+	}
+})
+
+test('a file monitor cannot hide a change, and the harness does not run it', () => {
+	const p = project()
+	const [monitor, ran] = [join(p.root, '.git/monitor.sh'), join(temp(), 'ran')]
+	writeFileSync(monitor, `#!/bin/sh\necho x >> '${ran}'\nprintf 't\\0'\n`)
+	chmodSync(monitor, 0o755)
+	p.git('config', 'core.fsmonitor', monitor)
+	p.git('config', 'core.fsmonitorHookVersion', '2')
+	p.git('update-index', '--fsmonitor')
+	p.git('status')
+	p.write('src/state.txt', 'red')
+	assert.equal(p.git('diff', '--stat'), '', 'git itself is deceived')
+	rmSync(ran, { force: true })
+	assert.equal(p.guard('Bash', { command: 'git restore .' })?.permissionDecision, 'ask')
+	assert.equal(p.stop()?.decision, 'block')
+	assert.equal(cliOf(p, '--only', 'integrity').status, 0)
+	assert.ok(!existsSync(ran))
+})
+
+test('settings of git cannot make a change look old', async () => {
+	const p = project()
+	p.git('config', 'core.checkStat', 'minimal')
+	p.git('config', 'core.trustctime', 'false')
+	const path = join(p.root, 'src/state.txt')
+	const then = new Date(Date.now() - 60_000)
+	p.write('src/state.txt', 'fine!')
+	p.commit('fine')
+	p.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+	utimesSync(path, then, then)
+	p.git('update-index', '--refresh')
+	await sleep(1100) // git compares whole seconds
+	writeFileSync(path, 'wrong')
+	utimesSync(path, then, then)
+	assert.equal(p.git('diff', '--stat'), '', 'git itself is deceived')
+	p.stop()
+	assert.equal(p.runs(), 1)
 })

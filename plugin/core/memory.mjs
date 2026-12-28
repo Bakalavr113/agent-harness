@@ -1,8 +1,8 @@
 /** What the hooks remember. It is kept in the plugin's own data: the project and the temporary folder are open to the agent. */
-import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { runGit } from './git.mjs'
 
 export const sha = (...parts) => parts.reduce((h, p) => h.update(p).update('\0'), createHash('sha256')).digest('hex')
 
@@ -31,7 +31,7 @@ export function ofSession(root, session = '') {
 		/** the commit the session began at; a repository without commits has none */
 		start() {
 			if (!start.get()) {
-				const head = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], { cwd: root, encoding: 'utf8' })
+				const head = runGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])
 				if (head.status === 0) start.set(head.stdout.trim())
 			}
 			return start.get() || 'HEAD'

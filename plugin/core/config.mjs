@@ -2,9 +2,9 @@
  * The project describes itself in harness.config.json. It is data: reading it never runs code from
  * the branch being checked. A mistake in it is an error with the name of the key, not a guess.
  */
-import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { runGit } from './git.mjs'
 
 export const CONFIG_FILE = 'harness.config.json'
 
@@ -104,7 +104,7 @@ export function parseConfig(text) {
 }
 
 function git(root, ...args) {
-	const r = spawnSync('git', args, { cwd: root, encoding: 'utf8' })
+	const r = runGit(root, args)
 	if (r.error) fail(`cannot run git: ${r.error.message}`)
 	return r
 }

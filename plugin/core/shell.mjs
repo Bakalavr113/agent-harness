@@ -20,7 +20,10 @@ export function pipelines(cmd) {
 			quote = quote ? '' : c
 			stages[stages.length - 1] += c
 		} else if (quote) stages[stages.length - 1] += c
-		else if (c === '|' && cmd[i + 1] !== '|') stages.push('')
+		else if (c === '|' && cmd[i + 1] !== '|') {
+			stages.push('')
+			if (cmd[i + 1] === '&') i++ // `|&` is a pipe as well
+		} else if (c === '(' && stages.length > 1 && stages.at(-1).trim() === '') continue // `| (bash)`
 		else if (/[;\n()`|]/.test(c) || (c === '&' && cmd[i - 1] !== '>' && cmd[i + 1] !== '>')) found.push([''])
 		else stages[stages.length - 1] += c
 	}
@@ -35,6 +38,48 @@ function call(stage) {
 	const at = all.findIndex((t) => !BEFORE.test(t))
 	return at < 0 ? [''] : [basename(all[at]), ...all.slice(at + 1)]
 }
+
+const SHELL = /^((ba|z|da|k|c|tc|fi)?sh|su)$/
+const LANGUAGE = /^(python[\d.]*|node|deno|bun|ruby|perl|php)$/
+/** these start the program that follows them; the options here take a value */
+const WRAPPERS = { sudo: /^-[ugphCDRT]$/, env: /^-[uCS]$/, xargs: /^-[nIPLsdE]$/, nice: /^-n$/, timeout: /^-[ks]$/, busybox: /^$/, stdbuf: /^-[ioe]$/ }
+
+/** the program that really runs, without sudo and the like, and its arguments */
+function behindWrappers(args) {
+	let left = args
+	let opensShell = false
+	while (left.length > 0) {
+		const [name] = left
+		const takesValue = WRAPPERS[basename(name)]
+		if (!takesValue && !BEFORE.test(name)) break
+		left = left.slice(1)
+		while (left[0]?.startsWith('-')) {
+			if (basename(name) === 'sudo' && /^(-[a-zA-Z]*[is]|--login|--shell)$/.test(left[0])) opensShell = true
+			left = left.slice(takesValue?.test(left[0]) ? 2 : 1)
+		}
+		if (basename(name) === 'timeout') left = left.slice(1)
+	}
+	// `sudo -i` alone is a shell too
+	return left.length === 0 && opensShell ? ['sh'] : [basename(left[0] ?? ''), ...left.slice(1)]
+}
+
+/** it runs what comes through the pipe, and not only reads it as data */
+function runsInput([program, ...args]) {
+	if (SHELL.test(program)) return true
+	if (!LANGUAGE.test(program)) return false
+	// a program of its own: `python3 -c …`, `node -e …`, `perl -ne …`, `python3 -m json.tool`
+	if (args.some((a) => /^-[a-zA-Z]*[cemr]$|^-p$|^--(eval|print)\b/.test(a))) return false
+	const file = args.find((a) => a === '-' || !a.startsWith('-'))
+	return file === undefined || ['-', '/dev/stdin'].includes(file)
+}
+
+/** a script from the network goes straight into a program that runs it */
+export const runsDownload = (cmd) =>
+	pipelines(cmd).some((stages) => {
+		const programs = stages.map((s) => behindWrappers(tokens(s)))
+		const from = programs.findIndex(([program]) => ['curl', 'wget'].includes(program))
+		return from >= 0 && programs.slice(from + 1).some(runsInput)
+	})
 
 const GREPS = ['grep', 'egrep', 'fgrep', 'ggrep', 'ugrep', 'zgrep']
 const NAMES_ONLY = /^-[a-zA-Z]*[lLcq]|^--(files|count|quiet|silent)/

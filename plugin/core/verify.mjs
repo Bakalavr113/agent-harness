@@ -2,14 +2,14 @@
  * The one verdict, the same for the Stop hook, a laptop and CI: what the change did to the tests and
  * the rules, and whether the checks are green. Both are judged by the config of the merge base.
  */
-import { spawnSync } from 'node:child_process'
 import { loadConfig } from './config.mjs'
+import { runGit } from './git.mjs'
 import { inspect } from './integrity.mjs'
 import { keyVariables } from './keys.mjs'
 import { runChecks } from './runner.mjs'
 import { makeWrap } from './sandbox.mjs'
 
-const text = (root, ...args) => spawnSync('git', args, { cwd: root, encoding: 'utf8' }).stdout?.trim() ?? ''
+const text = (root, ...args) => runGit(root, args).stdout?.trim() ?? ''
 
 /** the main branch of the remote, whatever its name; git keeps it in origin/HEAD, but not every clone has it */
 export const defaultBase = (root) =>
@@ -30,7 +30,7 @@ const refuse = (message) => {
 /** the commit this branch started from */
 export function mergeBase(root, base) {
 	const git = (...args) => {
-		const r = spawnSync('git', args, { cwd: root, encoding: 'utf8' })
+		const r = runGit(root, args)
 		if (r.error) refuse(`cannot run git in ${root}: ${r.error.message}`)
 		return r
 	}
