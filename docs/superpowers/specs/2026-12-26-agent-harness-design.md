@@ -70,7 +70,7 @@ We protect against an honest mistake of the agent, an attempt to get green by go
 
 ## Evidence for the client
 
-1. **A set of ways around, free.** Each one is replayed in a temporary repository. The report: N of M caught, and a list of what we do not catch.
+1. **A set of ways around, free.** Each one is replayed in a temporary repository. The report tells denied, held for a person, found after the fact, contained and missed apart, and adds ordinary work with its false positives: `docs/evaluation.md`.
 2. **The exam, paid.** Closed bugs of the project, "with" compared to "without", at least 3 runs. Rules: the 95% interval of the difference is computed by resampling the tasks; if it contains 0, we write "no difference proven". 13 tasks will show only a large effect, and the report says so.
 3. **Daily work.** How often the guard fired and how many of those were false.
 

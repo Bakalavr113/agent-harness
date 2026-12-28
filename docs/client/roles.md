@@ -43,4 +43,4 @@ The harness is a set of rules and checks around the agent. The agent writes the 
 - **Tried on GitHub once:** the check in CI. A pull request with a switched-off test got a red verdict, see [the trial](../evidence/ci-trial.md). It does not block merging until it is made mandatory.
 - **Templates, not tried in an organisation yet:** settings for everyone, a mandatory workflow, a container for developers. How to connect them is described in the [rollout guide](../../org/rollout.md).
 
-The harness does not catch everything. The [list of known ways around it](../evidence/evasion.md) shows which ones it stops and which it does not.
+The harness does not catch everything. The [evidence](../evidence/evasion.md) lists the known ways around it and says for each one whether it was denied, held for a person, found only after it was done, or missed. It also shows ordinary work and one known false alarm. All of it was played by a script, not by a model: [how to read it](../evaluation.md).
