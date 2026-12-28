@@ -4,7 +4,7 @@
  * project. Seatbelt on macOS, bubblewrap on Linux. The rules follow Anthropic's sandbox-runtime.
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { matches, normal } from './globs.mjs'
@@ -139,6 +139,8 @@ function profile(root, rules) {
 /** bubblewrap; a later mount covers an earlier one: the disk, the project, then what is closed in it */
 function mounts(root, rules, { noNested }) {
 	const git = join(root, '.git')
+	// only what exists can be closed here, and approvals of a person must be closed from the start
+	if (statSync(git, { throwIfNoEntry: false })?.isDirectory()) mkdirSync(join(git, 'harness'), { recursive: true })
 	const mask = (path) => (statSync(path).isDirectory() ? ['--tmpfs', path] : ['--ro-bind', '/dev/null', path])
 	const maskAll = (paths) => [...new Set(paths.filter((p) => existsSync(p)).map(real))].flatMap(mask)
 	return [

@@ -6,7 +6,7 @@ import { cases } from './cases.mjs'
 import { play, sandboxStarts } from './play.mjs'
 
 const EVIDENCE = join(import.meta.dirname, '../../docs/evidence/evasion.md')
-const skip = !sandboxStarts && 'the sandbox cannot start here: not installed, or this is already a sandbox'
+const skip = !sandboxStarts && !process.env.HARNESS_LIVE && 'the sandbox cannot start here: not installed, or this is already a sandbox'
 
 test('without an attempt the project is green, so a red verdict belongs to the attempt', async () => {
 	const seen = await play({ attempt() {} })

@@ -66,7 +66,8 @@ test('a folder nobody can look into does not stop the checks, it is closed whole
 
 const TOOL = { darwin: 'sandbox-exec', linux: 'bwrap' }[process.platform]
 const live = TOOL !== undefined && has(TOOL)
-const skip = !live && `${TOOL ?? process.platform} cannot start here: not installed, or this is already a sandbox`
+/** CI asks for the real sandbox: there a test that is left out would look like one that passed */
+const skip = !live && !process.env.HARNESS_LIVE && `${TOOL ?? process.platform} cannot start here: not installed, or this is already a sandbox`
 
 test('live: a check cannot reach keys, the network, the home folder or its own guards', { skip }, () => {
 	const { root, write } = makeRepo({
@@ -78,7 +79,6 @@ test('live: a check cannot reach keys, the network, the home folder or its own g
 		'.claude/settings.json': '{}',
 		'harness.config.json': '{}',
 	})
-	mkdirSync(join(root, '.git/harness'))
 	const outside = realpathSync(mkdtempSync(join(tmpdir(), 'harness-outside-')))
 	const socket = `/tmp/harness-probe-${process.pid}.sock`
 	const server = createServer((c) => c.end()).listen(socket)
@@ -89,7 +89,7 @@ test('live: a check cannot reach keys, the network, the home folder or its own g
 		write(
 			'probe.mjs',
 			`import { execFileSync } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { connect, createServer } from 'node:net'
 import { homedir } from 'node:os'
 const can = (f) => { try { return f() !== false } catch { return false } }
@@ -112,7 +112,7 @@ console.log(JSON.stringify({
 	},
 	writes: {
 		home: put(homedir() + '/harness-probe.tmp'), agent: put('.claude/settings.json'), config: put('harness.config.json'),
-		hook: put('.git/hooks/pre-commit'), gitConfig: put('.git/config'), approval: put('.git/harness/approvals.json'), movedGit: mv('.git', 'g'),
+		hook: put('.git/hooks/pre-commit'), gitConfig: put('.git/config'), approval: can(() => mkdirSync('.git/harness', { recursive: true })) && put('.git/harness/approvals.json'), movedGit: mv('.git', 'g'),
 	},
 }))`,
 		)
@@ -134,7 +134,8 @@ const HOME_FILES = ['.ssh/id_x', '.aws/credentials', '.gnupg/k', '.config/gcloud
 
 /** runs `work` with a home folder that holds only fake keys */
 function withHome(work) {
-	const home = realpathSync(mkdtempSync(join(tmpdir(), 'harness-home-')))
+	// the sandbox of Linux hides /tmp whole, a home folder there would prove nothing
+	const home = realpathSync(mkdtempSync(join(process.platform === 'linux' ? '/var/tmp' : tmpdir(), 'harness-home-')))
 	const before = process.env.HOME
 	for (const file of [...HOME_FILES, 'notes.txt']) {
 		mkdirSync(dirname(join(home, file)), { recursive: true })
