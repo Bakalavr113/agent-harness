@@ -107,7 +107,7 @@ export function changedScripts(files, checks, packages) {
 			const ours = changed.filter((n) => isJudged && (reached.has(n) || isHook(n)))
 			const others = changed.filter((n) => !ours.includes(n))
 			if (ours.length > 0)
-				problems.push({ code: 'script-changed', file: f.path, text: `a check runs ${list(ours)}, so it must stay as it is on the base` })
+				problems.push({ code: 'script-changed', accept: JSON.stringify(ours.map((n) => [n, now[n] ?? null])), file: f.path, text: `a check runs ${list(ours)}, so it must stay as it is on the base` })
 			if (others.length > 0) look.push({ code: 'other-script-changed', file: f.path, text: `scripts changed: ${list(others)}` })
 			continue
 		}

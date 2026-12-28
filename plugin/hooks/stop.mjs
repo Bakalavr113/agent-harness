@@ -7,6 +7,7 @@
  */
 import { existsSync, lstatSync, readFileSync, readlinkSync } from 'node:fs'
 import { join, relative } from 'node:path'
+import { acceptedHere } from '../core/approvals.mjs'
 import { CONFIG_FILE, ConfigError, loadConfig } from '../core/config.mjs'
 import { record } from '../core/events.mjs'
 import { inspect, submodule } from '../core/integrity.mjs'
@@ -48,20 +49,31 @@ function newsIn(root, look, shown) {
 	return look.filter((l) => before[`${l.code} ${l.file}`] !== now[`${l.code} ${l.file}`])
 }
 
+const quoted = (text) => `'${text.replaceAll("'", "'\\''")}'`
+
+/** the agent may offer this command, the guard then asks the person */
+function askPerson(root, base, problems) {
+	const files = [...new Set(problems.filter((p) => p.accept !== undefined).map((p) => p.file))]
+	if (files.length === 0) return []
+	const cli = quoted(join(import.meta.dirname, '../bin/harness.mjs'))
+	return [`only if a person decided so: cd ${quoted(root)} && ${cli} approve --base ${quoted(base)} -- ${files.map(quoted).join(' ')}`]
+}
+
 /** the verdict on one folder of the project; null when there is nothing to judge or it was green already */
 async function judge(root, started, base, { green }) {
 	try {
 		const { config, state } = stateOf(root, base)
 		if (state === null || green.get() === state) return null
 		const budgetMs = config.stopBudgetSec * 1000 - (performance.now() - started)
-		const verdict = await verify({ root, base, budgetMs })
+		const who = 'accepted by a person on this machine, CI will ask again'
+		const verdict = await verify({ root, base, budgetMs, isAccepted: acceptedHere(root), who })
 		const bad = verdict.results.find((r) => r.status === 'unfinished' || r.status === 'fail')
 		return {
 			...verdict,
 			state,
 			maxBlocks: config.maxStopBlocks,
 			code: verdict.problems[0]?.code ?? (bad ? `check-${bad.status}` : 'ok'),
-			text: report(verdict),
+			text: [report(verdict), ...askPerson(root, base, verdict.problems)].join('\n'),
 		}
 	} catch (e) {
 		if (e instanceof ConfigError && e.missing) return null

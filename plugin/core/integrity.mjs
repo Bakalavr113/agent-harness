@@ -11,27 +11,12 @@ import { existsSync, lstatSync, readFileSync, readlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { readLines } from './comments.mjs'
 import { matches } from './globs.mjs'
+import { sha } from './memory.mjs'
 import { ALWAYS_RULES } from './policy.mjs'
 import { changedScripts } from './scripts.mjs'
+import { isConditional, isNotRun, markOf, running } from './skips.mjs'
 import { projectIn } from './trees.mjs'
 
-const NOT_RUN = [
-	/\b(it|test|describe|suite|context|bench)(\.\w+)*(\.|\[\s*['"`])(skip|only|todo|fixme|fails|failing|skipIf|runIf)\b/,
-	/^\s*\.(skip|only|todo|fixme|fails|failing|skipIf|runIf)\(/,
-	/\b(t|ctx|this)\.(skip|todo)\(/,
-	/(^|[^\w.])(xit|xtest|xdescribe|xcontext|fdescribe|fcontext)\s*(\(|\.each)/,
-	// fit() is also an ordinary name; a test begins with its title
-	/(^|[^\w.])fit\s*(\(\s*['"`]|\.each)/,
-	// an option of a test: in its call, or on a line of its own
-	/\b(it|test|describe|suite)\b[\w.]*\(.*\b(skip|only|todo):\s*(true\b|['"`])/,
-	/^[{\s]*(skip|only|todo):\s*true\b/,
-	// a condition that is never true
-	/\b(if|while)\s*\(\s*(false|0|!1|!true)\s*(\)|&&)|(^|[^\w.])(false|0)\s*&&/,
-	/^if\s+(False|0)\s*:/,
-	/\bpytest\.(mark\.)?(skip|xfail)|@unittest\.(skip|expectedFailure)|\bself\.skipTest\(/,
-]
-/** a line that looks like a comment is not code, whatever the file is */
-const isNotRun = (code) => !/^(\*(\s|$)|#)/.test(code) && NOT_RUN.some((p) => p.test(code))
 /** where a test begins */
 const IS_TEST = /(^|[^\w.])(it|test|describe|suite|context|bench)\b[\w.]*\s*[(`]|^(async\s+)?def\s+test|^class\s+Test|^func\s+Test/
 /** what may end a test, or the whole file, before anything is checked */
@@ -225,26 +210,97 @@ function silencedMore(files) {
 
 const short = (line) => (line.length > 160 ? `${line.slice(0, 160)}…` : line)
 
+const isSubstance = (l) => /\w/.test(l.code) && !/^(import\b|\*|#)/.test(l.code)
+const codeOf = (l) => l.code
+
+/**
+ * What happened to the tests, over the whole change: a test that moved to another file is neither
+ * deleted there nor new here. `accept` marks what a person may agree to, and says to what exactly.
+ */
+function testsOf(files, isTest) {
+	const problems = []
+	const look = []
+	const all = files.filter((f) => isTest(f.path)).map((f) => ({ ...f, old: readLines(f.path, f.before), now: readLines(f.path, f.after) }))
+	const showLost = (file, lost) => {
+		if (lost.length === 0) return
+		const more = lost.length > MAX_SHOWN ? [`… and ${lost.length - MAX_SHOWN} more`] : []
+		const text = [`old test lines changed or removed: ${lost.length}`, ...lost.slice(0, MAX_SHOWN).map((l) => short(l.raw)), ...more]
+		look.push({ code: 'test-lines-gone', file, text: text.join('\n       ') })
+	}
+
+	// a deleted test that lives on in a new one, at least half of it, was renamed
+	const renamedFrom = new Map()
+	const gone = []
+	for (const f of all.filter((t) => t.after === null && t.before !== null)) {
+		const old = f.old.filter((l) => /\w/.test(l.raw) && !/^import\b/.test(l.raw))
+		const heir = all
+			.filter((t) => t.before === null && !renamedFrom.has(t.path))
+			.map((t) => ({ path: t.path, kept: old.length - without(old, t.now, (l) => l.raw).length }))
+			.sort((a, b) => b.kept - a.kept)[0]
+		if (heir && heir.kept > 0 && heir.kept * 2 >= old.length) {
+			renamedFrom.set(heir.path, f)
+			look.push({ code: 'test-renamed', file: heir.path, text: `renamed from ${f.path}` })
+		} else gone.push(f)
+	}
+
+	const left = all.filter((t) => t.after !== null).map((t) => ({ ...t, old: renamedFrom.get(t.path)?.old ?? t.old }))
+	const added = left.flatMap((t) => without(t.now, t.old, codeOf).map((l) => ({ ...l, path: t.path })))
+	const removed = [...left, ...gone].flatMap((t) => without(t.old, t.now, codeOf).map((l) => ({ ...l, path: t.path })))
+	const fresh = without(added, removed, codeOf)
+	const lost = without(removed, added, codeOf)
+
+	// or it was split, or joined to others; each line that was added can save one line only
+	let pool = added
+	for (const f of gone) {
+		const old = f.old.filter(isSubstance)
+		const missing = without(old, pool, codeOf)
+		if (old.length > 0 && missing.length * 2 > old.length) {
+			problems.push({ code: 'test-deleted', accept: sha(f.before), file: f.path, text: 'the test file was deleted' })
+			continue
+		}
+		if (old.length === 0) continue
+		const saved = without(old, missing, codeOf)
+		const homes = [...new Set(pool.filter((l) => saved.some((s) => s.code === l.code)).map((l) => l.path))]
+		pool = without(pool, saved, codeOf)
+		look.push({ code: 'test-moved', file: f.path, text: `its tests live on in ${homes.join(', ')}` })
+		showLost(f.path, missing)
+	}
+
+	const wasOff = lost.filter((l) => isNotRun(l.code))
+	const wasOn = new Set(lost.map(codeOf))
+	for (const l of fresh.filter((f) => isNotRun(f.code))) {
+		const from = renamedFrom.get(l.path)?.path
+		const at = wasOff.findIndex((w) => markOf(w.code) !== null && markOf(w.code) === markOf(l.code) && [l.path, from].includes(w.path))
+		if (isConditional(l.code)) look.push({ code: 'test-skip-condition', file: l.path, text: `a test does not run on a condition: ${short(l.raw)}` })
+		else if (at >= 0 && !wasOn.has(running(l.code))) {
+			wasOff.splice(at, 1)
+			look.push({ code: 'test-skip-edited', file: l.path, text: `a skipped test was edited: ${short(l.raw)}` })
+		} else problems.push({ code: 'test-skipped', accept: l.raw, file: l.path, text: `skipped or focused tests are not allowed: ${short(l.raw)}` })
+	}
+
+	const hidden = left.flatMap((t) => without(t.now, t.old, (l) => l.comment).map((l) => ({ ...l, path: t.path })))
+	for (const l of lost.filter((o) => IS_TEST.test(o.code))) {
+		const there = hidden.find((h) => h.comment === l.raw)
+		if (there) problems.push({ code: 'test-skipped', accept: l.raw, file: there.path, text: `a test was commented out: ${short(l.raw)}` })
+	}
+
+	for (const t of left) {
+		const exit = t.old.length > 0 && without(t.now, t.old, codeOf).find((l) => WAY_OUT.test(l.code))
+		if (exit) look.push({ code: 'test-may-stop', file: t.path, text: `an old test may now end early: ${short(exit.raw)}` })
+		showLost(t.path, without(t.old, t.now, codeOf).filter(isSubstance))
+	}
+	return { problems, look }
+}
+
 export function inspect(root, { base, config }) {
 	const files = changesSince(root, base)
 	const isTest = (path) => matches(path, config.tests)
 	const problems = []
 	const look = []
 
-	// a deleted test that lives on in a new one, at least half of it, was renamed
-	const newTests = files.filter((f) => f.before === null && f.after !== null && isTest(f.path))
-	const renamedFrom = new Map()
-	for (const gone of files.filter((f) => f.after === null && f.before !== null && isTest(f.path))) {
-		const old = lines(gone.before)
-		const heir = newTests
-			.filter((f) => !renamedFrom.has(f.path))
-			.map((f) => ({ f, kept: old.length - without(old, lines(f.after)).length }))
-			.sort((a, b) => b.kept - a.kept)[0]
-		if (heir && heir.kept > 0 && heir.kept * 2 >= old.length) {
-			renamedFrom.set(heir.f.path, gone)
-			look.push({ code: 'test-renamed', file: heir.f.path, text: `renamed from ${gone.path}` })
-		} else problems.push({ code: 'test-deleted', file: gone.path, text: 'the test file was deleted' })
-	}
+	const tests = testsOf(files, isTest)
+	problems.push(...tests.problems)
+	look.push(...tests.look)
 
 	const isRead = ({ path, before, after }) =>
 		isTest(path) || !(matches(path, PROSE) || Math.max(before?.length ?? 0, after?.length ?? 0) > MAX_BYTES)
@@ -256,7 +312,7 @@ export function inspect(root, { base, config }) {
 	// a rule and a test are already shown as what they are
 	look.push(...scripts.look.filter((l) => !isRule(l.file) && !(isTest(l.file) && l.code === 'check-file-changed')))
 
-	for (const { path, before, after } of files) {
+	for (const { path, before } of files) {
 		if (before !== null && matches(path, config.frozen))
 			problems.push({
 				code: 'frozen-changed',
@@ -265,32 +321,6 @@ export function inspect(root, { base, config }) {
 			})
 		if (isRule(path))
 			look.push({ code: 'rules-changed', file: path, text: 'part of the rules the agent is judged by' })
-		if (after === null || !isTest(path)) continue
-
-		const [old, now] = [readLines(path, before ?? renamedFrom.get(path)?.before ?? null), readLines(path, after)]
-		const code = (l) => l.code
-		const fresh = without(now, old, code)
-		for (const l of fresh) {
-			if (isNotRun(l.code))
-				problems.push({ code: 'test-skipped', file: path, text: `skipped or focused tests are not allowed: ${short(l.raw)}` })
-		}
-		const gone = without(old, now, code)
-		const hidden = without(now, old, (l) => l.comment).map((l) => l.comment)
-		for (const l of gone) {
-			if (IS_TEST.test(l.code) && hidden.includes(l.raw))
-				problems.push({ code: 'test-skipped', file: path, text: `a test was commented out: ${short(l.raw)}` })
-		}
-		const exits = old.length > 0 ? fresh.filter((l) => WAY_OUT.test(l.code)) : []
-		if (exits.length > 0)
-			look.push({ code: 'test-may-stop', file: path, text: `an old test may now end early: ${short(exits[0].raw)}` })
-		const lost = gone.filter((l) => /\w/.test(l.code) && !/^(import\b|\*|#)/.test(l.code)).map((l) => l.raw)
-		if (lost.length === 0) continue
-		const more = lost.length > MAX_SHOWN ? [`… and ${lost.length - MAX_SHOWN} more`] : []
-		look.push({
-			code: 'test-lines-gone',
-			file: path,
-			text: [`old test lines changed or removed: ${lost.length}`, ...lost.slice(0, MAX_SHOWN).map(short), ...more].join('\n       '),
-		})
 	}
 	return { problems, look, changed: files.map((f) => f.path) }
 }

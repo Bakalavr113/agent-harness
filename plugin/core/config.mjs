@@ -31,7 +31,7 @@ const defaults = () => ({
 	frozen: [],
 	rules: [],
 	secrets: ['.env', '.env.*'],
-	secretsAllowed: ['.env.example'],
+	secretsAllowed: ['.env.example', '.env.sample', '.env.template'],
 	commands: [],
 	tools: [],
 	env: [],

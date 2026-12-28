@@ -28,7 +28,7 @@ export function pipelines(cmd) {
 	return [...found, ...inside].filter((stages) => stages.some((s) => s.trim() !== ''))
 }
 
-const BEFORE = /^(sudo|command|time|env|nohup|then|do|else|\{|\w+=.*)$/
+const BEFORE = /^(sudo|command|time|env|nohup|if|elif|then|do|else|!|\{|\w+=.*)$/
 /** [program, ...arguments] of one command */
 function call(stage) {
 	const all = tokens(stage)
@@ -45,11 +45,17 @@ const GIVES_PATTERN = /^(-[a-zA-Z]*[ef]|--(regexp|file)(=.*)?)$/
 function searchOf([program, ...args]) {
 	const isRg = program === 'rg'
 	if (!isRg && !GREPS.includes(program)) return null
+	const { patterns, ...search } = grepArgs(args, isRg)
 	const isWide = isRg
 		? args.some((a) => /^(--hidden|--no-ignore.*|--unrestricted|-[a-zA-Z]*u+|-\.)$/.test(a))
 		: args.some((a) => /^(-[a-zA-Z]*[rR]\w*|--recursive|--dereference-recursive)$/.test(a))
 	if (!isWide || args.some((a) => NAMES_ONLY.test(a))) return null
-	const search = { paths: [], only: [], except: [] }
+	return { ...search, paths: search.paths.length > 0 ? search.paths : ['.'] }
+}
+
+/** what the words after grep mean; `patterns` are files with patterns, they are read as well */
+function grepArgs(args, isRg) {
+	const search = { paths: [], only: [], except: [], patterns: [] }
 	let hasPattern = false
 	const option = (name, value) => {
 		if (/^--include/.test(name)) search.only.push(value)
@@ -61,14 +67,49 @@ function searchOf([program, ...args]) {
 		const a = args[i]
 		if (GIVES_PATTERN.test(a)) {
 			hasPattern = true
-			if (!a.includes('=')) i++
+			const value = a.includes('=') ? a.slice(a.indexOf('=') + 1) : (args[++i] ?? '')
+			if (/^(-\w*f|--file)/.test(a)) search.patterns.push(value)
 		} else if (TAKES_VALUE.test(a)) option(a, args[++i] ?? '')
 		else if (a.startsWith('--') && a.includes('=')) option(a.slice(0, a.indexOf('=')), a.slice(a.indexOf('=') + 1))
 		else if (!a.startsWith('-') && !/^\d*[<>]/.test(a)) search.paths.push(a)
 	}
 	if (!hasPattern) search.paths.shift()
-	if (search.paths.length === 0) search.paths.push('.')
 	return search
+}
+
+/** they name a file without opening it, or only write their words down */
+const NAMES = ['ls', 'test', '[', '[[', 'stat', 'echo', 'printf']
+const isNaming = ([program, verb, ...rest]) =>
+	NAMES.includes(program) ||
+	(program === 'git' && (['status', 'check-ignore', 'ls-files'].includes(verb) || (verb === 'rm' && rest.includes('--cached'))))
+/** what may read their output: nothing here takes a name and opens it */
+const FILTERS = ['wc', 'grep', 'head', 'tail', 'sort', 'uniq', 'cat', 'cut', 'tr', 'tee']
+/** with these a name that was only printed may still be opened */
+const REUSES = /\$\(|`|<\(|\$_|!\$|\b(xargs|eval|exec|while|for|parallel)\b/
+
+/** the command without the words that are only text: names that are listed, patterns that are looked for */
+export function withoutText(cmd) {
+	if (REUSES.test(cmd)) return cmd
+	let out = ''
+	let rest = cmd
+	for (const stages of pipelines(cmd))
+		stages.forEach((stage, i) => {
+			const at = rest.indexOf(stage)
+			const isRead = stages.slice(i + 1).some((s) => !FILTERS.includes(call(s)[0]))
+			out += rest.slice(0, at) + (isRead || /<|\bfind\b/.test(stage) ? stage : bare(stage))
+			rest = rest.slice(at + stage.length)
+		})
+	return out + rest
+}
+
+function bare(stage) {
+	const all = call(stage)
+	const [program, ...args] = all[0] === 'git' && all[1] === 'grep' ? all.slice(1) : all
+	const written = (stage.match(/>{1,2}\s*[^\s;&|<>]+/g) ?? []).join(' ')
+	if (isNaming(all)) return `${program} ${written} `
+	if (program !== 'rg' && !GREPS.includes(program)) return stage
+	const { paths, patterns } = grepArgs(args, program === 'rg')
+	return `${program} ${[...patterns, ...paths].join(' ')} ${written} `
 }
 
 const OPENS_NOTHING = ['rm', 'rmdir', 'ls', 'touch', 'chmod', 'chown', 'stat', 'wc', 'du', 'basename', 'dirname', 'echo', 'mkdir', 'mv', 'test']

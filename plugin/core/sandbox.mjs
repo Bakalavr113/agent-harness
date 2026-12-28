@@ -13,7 +13,7 @@ import { mainProject } from './trees.mjs'
 
 const SEATBELT = '/usr/bin/sandbox-exec'
 /** what decides how the agent and the next checks behave */
-const GUARDS = ['.claude', '.github', 'harness.config.json', '.git/hooks', '.git/config']
+const GUARDS = ['.claude', '.github', 'harness.config.json', '.git/hooks', '.git/config', '.git/harness']
 /** published code and git's own store: large, and not where a project keeps its keys */
 const NOT_SEARCHED = ['.git', 'node_modules']
 

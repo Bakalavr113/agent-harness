@@ -48,10 +48,21 @@ export function mergeBase(root, base) {
 	return found.stdout.trim()
 }
 
-export async function verify({ root, base = defaultBase(root), only, budgetMs = Number.POSITIVE_INFINITY }) {
+/** what the change did to the things that judge it, without running anything */
+export function problemsOf(root, base) {
+	const from = mergeBase(root, base)
+	return inspect(root, { base: from, config: loadConfig(root, from).config }).problems
+}
+
+/** `isAccepted` says which of the problems a person agreed to; `who` is added to them in the report */
+export async function verify({ root, base = defaultBase(root), only, budgetMs = Number.POSITIVE_INFINITY, isAccepted = () => false, who = 'accepted by a person' }) {
 	const from = mergeBase(root, base)
 	const { config, from: configFrom } = loadConfig(root, from)
-	const { problems, look, changed } = inspect(root, { base: from, config })
+	const { problems: found, look: shown, changed } = inspect(root, { base: from, config })
+	const isOpen = (p) => p.accept === undefined || !isAccepted(p)
+	const problems = found.filter(isOpen)
+	const agreed = found.filter((p) => !isOpen(p)).map((p) => ({ code: 'accepted', file: p.file, text: `${p.text} (${who})` }))
+	const look = [...agreed, ...shown]
 	const verdict = { ok: true, problems: [], look: [], results: [], withheld: [], configFrom, sandbox: 'not used' }
 	if (only !== 'checks') Object.assign(verdict, { problems, look, ok: problems.length === 0 })
 	if (only !== 'integrity') {

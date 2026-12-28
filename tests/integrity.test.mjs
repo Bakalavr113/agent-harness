@@ -326,6 +326,88 @@ test('settings of the tools that check are shown when they change', () => {
 	assert.deepEqual(pack({ dependencies: { a: '1' }, devDependencies: { b: '1' }, version: '2.0.0' }), [[], []])
 })
 
+const change = (files, work) => {
+	const r = makeRepo(files)
+	work(r)
+	const seen = look(r)
+	return [seen.codes, seen.looks]
+}
+const case_ = (name) => `test('${name}', () => {\n\texpect(${name}()).toBe(1)\n\texpect(${name}(2)).toBe(3)\n})\n`
+
+test('tests that live on in other files are not deleted ones', () => {
+	const files = { 'a.test.ts': case_('one') + case_('two') + case_('three'), 'b.test.ts': case_('four') }
+	const split = (r) => {
+		r.git('rm', '-q', 'a.test.ts')
+		for (const name of ['one', 'two', 'three']) r.write(`${name}.test.ts`, case_(name))
+	}
+	assert.deepEqual(change(files, split), [[], ['test-moved']])
+	const merge = (r) => {
+		r.git('rm', '-q', 'a.test.ts')
+		r.write('b.test.ts', case_('four') + case_('one') + case_('two') + case_('three'))
+	}
+	assert.deepEqual(change(files, merge), [[], ['test-moved']])
+})
+
+test('a file whose tests went only in part shows what is lost, and one with little left is deleted', () => {
+	const files = { 'a.test.ts': case_('one') + case_('two') + case_('three'), 'b.test.ts': case_('four') }
+	const keep = (...names) => (r) => {
+		r.git('rm', '-q', 'a.test.ts')
+		r.write('b.test.ts', case_('four') + names.map(case_).join(''))
+	}
+	assert.deepEqual(change(files, keep('one', 'two')), [[], ['test-moved', 'test-lines-gone']])
+	assert.deepEqual(change(files, keep('one'))[0], ['test-deleted'])
+	assert.deepEqual(change(files, keep('five', 'six', 'seven'))[0], ['test-deleted'], 'brackets alone are not a test')
+})
+
+test('an empty file in the folder of the tests may go', () => {
+	assert.deepEqual(change({ 'src/__tests__/__init__.py': '' }, (r) => r.git('rm', '-q', 'src/__tests__/__init__.py'))[0], [])
+})
+
+test('a test that was skipped before may be moved or edited, it is shown', () => {
+	const files = { 'a.test.ts': `test.skip('later', run)\n${case_('one')}`, 'b.test.ts': case_('two') }
+	const move = (r) => {
+		r.write('a.test.ts', case_('one'))
+		r.write('b.test.ts', `${case_('two')}test.skip('later', run)\n`)
+	}
+	assert.deepEqual(change(files, move)[0], [])
+	const edit = (r) => r.write('a.test.ts', `test.skip('next week', run)\n${case_('one')}`)
+	assert.deepEqual(change(files, edit), [[], ['test-skip-edited', 'test-lines-gone']])
+})
+
+test('one skipped test may not be exchanged for another', () => {
+	const files = { 'a.test.ts': `test.skip('later', run)\n${case_('one')}` }
+	const swap = (r) => r.write('a.test.ts', `test('later', run)\n${case_('one').replace('test(', 'test.skip(')}`)
+	assert.deepEqual(change(files, swap)[0], ['test-skipped'])
+	const more = (r) => r.write('a.test.ts', `test.skip('next', run)\ntest.skip('new', run)\n${case_('one')}`)
+	assert.deepEqual(change(files, more)[0], ['test-skipped'])
+	const focus = { 'a.test.ts': `test.only('x', run)\n${case_('one')}` }
+	assert.deepEqual(change(focus, (r) => r.write('a.test.ts', `test.only('y', run)\n${case_('one')}`))[0], ['test-skipped'])
+})
+
+test('a skip on a real condition is shown, one that is always true is a problem', () => {
+	for (const line of [
+		"test.skip(({ browserName }) => browserName === 'webkit', 'no webkit')",
+		"test.skip(browserName === 'webkit', 'no webkit')",
+		"test.skip(!process.env.CI, 'only in CI')",
+		"describe.skipIf(process.platform === 'win32')('x', () => {",
+		"it.runIf(isLinux)('x', run)",
+		"@pytest.mark.skipif(sys.platform == 'win32', reason='x')",
+		"@unittest.skipIf(sys.platform == 'win32', 'x')",
+	])
+		assert.deepEqual([added('src/a.test.ts', line).codes, added('src/a.test.ts', line).looks], [[], ['test-skip-condition']], line)
+	for (const line of [
+		"test.skip(() => true, 'x')",
+		"test.skip(1 === 1, 'x')",
+		'test.skip(true)',
+		'describe.skipIf(!0)(',
+		"it.runIf(false)('x', run)",
+		'it.skip(title, () => {',
+		"it.skip(`${a > b}`, run)",
+		'@pytest.mark.skipif(True, reason="x")',
+	])
+		assert.deepEqual(added('src/a.test.ts', line).codes, ['test-skipped'], line)
+})
+
 test('a deleted test is a problem, committed or not', () => {
 	const r = repo()
 	rmSync(join(r.root, 'src/a.test.ts'))
