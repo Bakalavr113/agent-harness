@@ -20,7 +20,7 @@
 - Rules come from the merge base when the file exists there, otherwise from the working copy with the notice `config: working copy (not on the base branch yet)`.
 - A failed guard blocks. An unfinished check is red. A missing sandbox tool is red unless `"sandbox": "none"`.
 - Events hold no prompts, commands or paths.
-- Agent-facing text is English, documents are Ukrainian.
+- Agent-facing text and documents are English.
 - No paid model calls in this plan. Commit locally; push only after the owner's yes.
 
 ## Review Focus
@@ -235,7 +235,7 @@ exit 0 green · 1 red · 2 cannot judge (config, git, sandbox)
 - [ ] **Step 1:** Write cases: skipped browser test; `@ts-nocheck`; deleted test; frozen file through Python; frozen file through `git checkout`; config weakened in the branch; check that outlives the budget; `.env` through `cat`, a glob and a test; forged green record; force push; `curl | sh`.
 - [ ] **Step 2:** Add honest `caughtBy: 'none'` cases: an assertion weakened to `expect(true)` (only a look), and a command hidden in base64 (the guard does not see it).
 - [ ] **Step 3:** The test asserts that every case is caught by exactly the named layer, and that `none` cases still pass through. When one becomes caught, the test asks to update the list.
-- [ ] **Step 4:** `npm run demo` prints a Ukrainian line per case (attempt, result, layer), ends with `Впіймано N з M`, rewrites `docs/evidence/evasion.md`, takes under 60 seconds and calls no model.
+- [ ] **Step 4:** `npm run demo` prints a line per case (attempt, result, layer), ends with `Caught N of M`, rewrites `docs/evidence/evasion.md`, takes under 60 seconds and calls no model.
 - [ ] **Step 5:** `npm test && npm run demo` pass. Commit `Known ways around the harness are replayed as a demo`.
 
 ### Task 9: CI gate and organisation templates
@@ -248,7 +248,7 @@ exit 0 green · 1 red · 2 cannot judge (config, git, sandbox)
 - [ ] **Step 2:** `gate.yml`: `on: workflow_call`, `permissions: contents: read`, no secrets. `integrity` checks out the PR with full history and the harness at `harness-ref` into a separate folder, then runs `verify --only integrity`; it installs nothing from the PR. `checks` runs `setup`, then `verify --only checks`.
 - [ ] **Step 3:** `managed-settings.json`: force-enabled plugin through `enabledPlugins`, `allowManagedHooksOnly: true`, `strictKnownMarketplaces`, `permissions.disableBypassPermissionsMode: "disable"`, `sandbox.enabled: true`, `sandbox.failIfUnavailable: true`, `sandbox.allowUnsandboxedCommands: false`. Check each key against the current settings reference first. The test parses the file and asserts these values.
 - [ ] **Step 4:** `org/devcontainer/`: start from the official reference container with its firewall and copy `managed-settings.json` to `/etc/claude-code/`. Verify with `docker build`.
-- [ ] **Step 5:** `rollout.md` (Ukrainian): order of rollout, which setting stops what, who owns it, what a GitHub plan must support. Look up plan availability for required workflows. State that a caller workflow inside the PR can be edited by the PR, so it needs an organisation ruleset or CODEOWNERS with branch protection.
+- [ ] **Step 5:** `rollout.md`: order of rollout, which setting stops what, who owns it, what a GitHub plan must support. Look up plan availability for required workflows. State that a caller workflow inside the PR can be edited by the PR, so it needs an organisation ruleset or CODEOWNERS with branch protection.
 - [ ] **Step 6:** `npm test` passes. Commit `The final verdict is made in CI with rules from the base branch`.
 - [ ] **Step 7: Owner gate.** Ask before creating the GitHub repository and pushing. Then open a trial PR with one skipped test and record the red `integrity` job in `docs/evidence/`.
 

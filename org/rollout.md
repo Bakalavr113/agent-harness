@@ -1,68 +1,68 @@
-# Як впровадити harness в організації
+# How to roll the harness out in an organisation
 
-Для техліда або платформної команди. Файли в цій теці є шаблонами: заміни `YOUR-ORG` і `FULL_COMMIT_SHA`.
+For a tech lead or a platform team. The files in this folder are templates: replace `YOUR-ORG` and `FULL_COMMIT_SHA`.
 
-## Порядок
+## Order
 
-1. **Один проєкт, лише локально.** Додай `harness.config.json` у головну гілку, постав плагін розробникам, які погодились. Дивись, що він зупиняє даремно.
-2. **CI без блокування.** Підключи [gate](../.github/workflows/gate.yml), але ще не роби його обов'язковим. Виправ хибні тривоги.
-3. **CI обов'язковий.** Червоний PR не зливається. Лише з цього кроку harness щось гарантує.
-4. **Налаштування для всіх.** Постав [managed-settings.json](managed-settings.json): плагін увімкнено, вимкнути його розробник не може.
-5. **Наступні проєкти** по одному, з тим самим комітом harness.
+1. **One project, locally only.** Add `harness.config.json` to the main branch and install the plugin for developers who agreed. Watch what it stops for no good reason.
+2. **CI that does not block.** Connect the [gate](../.github/workflows/gate.yml), but do not make it mandatory yet. Fix the false alarms.
+3. **Mandatory CI.** A red PR is not merged. Only from this step on does the harness guarantee anything.
+4. **Settings for everyone.** Deploy [managed-settings.json](managed-settings.json): the plugin is on and a developer cannot switch it off.
+5. **The next projects** one at a time, with the same commit of the harness.
 
-## Що чим зупиняється
+## What stops what
 
-| Ризик | Що тримає | Де налаштувати |
+| Risk | What holds it | Where to set it |
 | --- | --- | --- |
-| Вимкнений чи видалений тест, змінені заморожені файли | job `integrity`: код PR не запускається | gate |
-| Червоні тести, типи, lint | job `checks` | gate |
-| PR змінює правила, за якими його судять | конфіг береться з базової гілки | gate |
-| PR змінює сам workflow | правило організації або власники коду | ruleset, [CODEOWNERS](CODEOWNERS.example) |
-| Розробник вимикає плагін чи хуки | `enabledPlugins`, `allowManagedHooksOnly` | managed settings |
-| Агент працює без запитань | `disableBypassPermissionsMode` | managed settings |
-| Команда агента читає ключі з домашньої теки | `sandbox.filesystem.denyRead` | managed settings |
-| Команда агента виходить із sandbox | `allowUnsandboxedCommands: false`, `failIfUnavailable` | managed settings |
-| Плагін з іншого джерела | `strictKnownMarketplaces` з фіксованим комітом | managed settings |
+| A test switched off or deleted, frozen files changed | the `integrity` job: code of the PR is not run | gate |
+| Red tests, types, lint | the `checks` job | gate |
+| The PR changes the rules it is judged by | the config comes from the base branch | gate |
+| The PR changes the workflow itself | an organisation rule or code owners | ruleset, [CODEOWNERS](CODEOWNERS.example) |
+| A developer switches off the plugin or the hooks | `enabledPlugins`, `allowManagedHooksOnly` | managed settings |
+| The agent works without asking | `disableBypassPermissionsMode` | managed settings |
+| A command of the agent reads keys in the home folder | `sandbox.filesystem.denyRead` | managed settings |
+| A command of the agent leaves the sandbox | `allowUnsandboxedCommands: false`, `failIfUnavailable` | managed settings |
+| A plugin from another source | `strictKnownMarketplaces` with a fixed commit | managed settings |
 
-`managed-settings.json` кладуть у `/Library/Application Support/ClaudeCode/` на macOS, `/etc/claude-code/` на Linux і WSL, `C:\Program Files\ClaudeCode\` на Windows. Потрібен Claude Code 2.1.295 або новіший: у старішому guard, який завис, пропускає дію.
+`managed-settings.json` goes to `/Library/Application Support/ClaudeCode/` on macOS, `/etc/claude-code/` on Linux and WSL, `C:\Program Files\ClaudeCode\` on Windows. Claude Code 2.1.295 or later is needed: in an older one a guard that hangs lets the action through.
 
-## Workflow, який PR не може змінити
+## A workflow the PR cannot change
 
-Workflow, що лежить у самому проєкті, PR може переписати: наприклад, прибрати виклик gate. Тому є два варіанти.
+A PR can rewrite a workflow that lies in the project itself, for example remove the call to the gate. So there are two options.
 
-| | Правило організації (краще) | Власники коду |
+| | Organisation rule (better) | Code owners |
 | --- | --- | --- |
-| Як | [required-workflow.yml](required-workflow.yml) лежить в окремому репозиторії, а ruleset організації вимагає «Require workflows to pass before merging» | gate викликає workflow самого проєкту, а `/.github/` захищено через CODEOWNERS і захист гілки |
-| Хто може обійти | адміністратор організації | власник коду, якщо неуважно схвалить зміну `.github/` |
-| Тариф GitHub | це правило описано в документації Enterprise Cloud; для Team його там немає, тож перевір у своїй організації | приватні репозиторії: Pro, Team або Enterprise |
+| How | [required-workflow.yml](required-workflow.yml) lies in a separate repository, and an organisation ruleset has "Require workflows to pass before merging" | a workflow of the project calls the gate, and `/.github/` is protected by CODEOWNERS and branch protection |
+| Who can get around it | an administrator of the organisation | a code owner who approves a change of `.github/` without reading it |
+| GitHub plan | this rule is described in the Enterprise Cloud documentation; it is not there for Team, so check in your organisation | private repositories: Pro, Team or Enterprise |
 
-Вимагай обидва jobs: `integrity` і `checks`. Прямий push у головну гілку треба закрити.
+Require both jobs, `integrity` and `checks`. Direct pushes to the main branch have to be closed.
 
-Документація GitHub: [доступні правила](https://docs.github.com/en/enterprise-cloud@latest/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets), [тарифи](https://docs.github.com/en/get-started/learning-about-github/githubs-plans).
+GitHub documentation: [available rules](https://docs.github.com/en/enterprise-cloud@latest/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets), [plans](https://docs.github.com/en/get-started/learning-about-github/githubs-plans).
 
-Якщо репозиторій harness приватний, дозволь доступ до його workflow (Settings → Actions → General → Access) і передай `harness-token` з правом лише читати цей репозиторій: звичайний токен job бачить тільки свій проєкт.
+If the harness repository is private, allow access to its workflows (Settings → Actions → General → Access) and pass a `harness-token` that can only read this repository: the ordinary token of a job sees only its own project.
 
-## Коли тест справді треба видалити
+## When a test really has to go
 
-1. Інша людина, не автор PR, робить рев'ю **Approve** і пише окремим рядком: `harness approve шлях/до/файлу.test.ts`.
-2. Перезапускає job `integrity`: саме рев'ю його не запускає.
-3. Файл стає `LOOK … accepted by a person`, вирок зелений. Новий push скасовує погодження.
+1. Another person, not the author of the PR, submits an **Approve** review with this on a line of its own: `harness approve path/to/file.test.ts`.
+2. They re-run the `integrity` job: a review alone does not start it.
+3. The file becomes `LOOK … accepted by a person` and the verdict is green. A new push cancels the approval.
 
-GitHub не дає автору схвалити власний PR, тож агент, який працює від імені розробника, сам собі цього не дозволить. Але якщо в агента є токен іншої людини, він зможе.
+GitHub does not let an author approve their own PR, so an agent working under the developer's name cannot give itself this permission. But if the agent has another person's token, it can.
 
-## Хто за що відповідає
+## Who owns what
 
-| Що | Власник |
+| What | Owner |
 | --- | --- |
-| Репозиторій harness, коміт, на який усі посилаються, managed settings | платформна команда |
-| Ruleset, захист гілок, токени | адміністратор GitHub |
-| `harness.config.json`: перевірки, заморожені файли | техлід проєкту, зміна через рев'ю |
-| Погодження видалених тестів | рев'юер, не автор PR |
+| The harness repository, the commit everyone refers to, managed settings | platform team |
+| Ruleset, branch protection, tokens | GitHub administrator |
+| `harness.config.json`: checks, frozen files | tech lead of the project, changed through review |
+| Approval of deleted tests | a reviewer, not the author of the PR |
 
-## Межі
+## Limits
 
-- **`checks` запускає код PR** на тій самій машині, тому зловмисний код може підробити результат цього job. `integrity` він підробити не може. Секретів у job не передавай.
-- **Послаблений тест** (`expect(true)`), змінені налаштування інструментів і файли, що запускають перевірки, gate лише показує. Рядки `LOOK` має прочитати рев'юер.
-- **Перше підключення:** поки `harness.config.json` не в базовій гілці, PR судиться за власним файлом. Це видно в першому рядку звіту.
-- **Merge queue** не підтримано: погодження з рев'ю там не читаються.
-- **Контейнер:** [devcontainer](devcontainer/devcontainer.json) послаблює seccomp і AppArmor контейнера, бо інакше bubblewrap не стартує. Firewall у ньому немає; приклад із firewall є в [документації Claude Code](https://code.claude.com/docs/en/devcontainer).
+- **`checks` runs code of the PR** on the same machine, so malicious code can fake the result of this job. It cannot fake `integrity`. Do not pass secrets to the job.
+- **A weakened test** (`expect(true)`), changed settings of tools and files that start the checks are only shown by the gate. A reviewer has to read the `LOOK` lines.
+- **First connection:** while `harness.config.json` is not on the base branch, the PR is judged by its own file. The first line of the report shows it.
+- **Merge queue** is not supported: approvals from reviews are not read there.
+- **Container:** the [devcontainer](devcontainer/devcontainer.json) loosens seccomp and AppArmor of the container, because bubblewrap does not start otherwise. It has no firewall; an example with one is in the [Claude Code documentation](https://code.claude.com/docs/en/devcontainer).

@@ -1,45 +1,46 @@
-# Хто за що відповідає, коли код пише агент
+# Who is responsible for what when an agent writes the code
 
-Для керівників і техлідів, які вирішують, чи впроваджувати harness.
+For managers and tech leads who are deciding whether to adopt the harness.
 
-Harness це правила й перевірки навколо агента. Агент пише код, але не він вирішує, що робота готова.
+The harness is a set of rules and checks around the agent. The agent writes the code, but it does not decide that the work is done.
 
-## Як рухається робота
+## How the work moves
 
 ```
- ЛЮДИНА          АГЕНТ            HARNESS                      CI
- ставить    →    пише код    →    зупиняє небезпечну
- задачу                           дію до виконання
+ PERSON          AGENT            HARNESS                      CI
+ sets the   →    writes      →    stops a dangerous
+ task            the code         action before it runs
                     ↑                   ↓
-                    └── червоне ── перевіряє «готово»
-                       (до 3 спроб)     ↓ зелене
- дивиться   ←───────────────────────────┴──────────→   перевіряє ще раз,
- і зливає   ←─────────────── остаточний вирок ──────   незалежно від агента
+                    └─── red ──── checks "done"
+                      (up to 3 tries)   ↓ green
+ reviews    ←───────────────────────────┴──────────→   checks again,
+ and merges ←────────────── final verdict ──────────   independently of the agent
 ```
 
-## Ролі
+## Roles
 
-| Роль | Відповідає за | Чого не робить |
+| Role | Responsible for | Does not |
 | --- | --- | --- |
-| **Власник продукту** | Ставить задачу, приймає результат | Не перевіряє код рядок за рядком |
-| **Розробник** | Рев'ю, злиття, дозвіл на ризикові дії | Не покладається на слова агента «все працює» |
-| **Агент** | Пише код і тести, виправляє червоне | Не вирішує сам, що робота готова |
-| **Harness** | Зупиняє відомі небезпечні дії, помічає відомі способи вимкнути тест, запускає перевірки в ізоляції | Не оцінює, чи правильна сама ідея |
-| **CI** (наступний етап) | Дає остаточний вирок за правилами базової гілки | Не довіряє локальним результатам |
-| **Платформна команда або безпека** (наступний етап) | Володіє правилами, доступами й ключами | Не погоджує кожну дрібну зміну |
+| **Product owner** | Sets the task, accepts the result | Check the code line by line |
+| **Developer** | Review, merging, permission for risky actions | Rely on the agent saying "everything works" |
+| **Agent** | Writes code and tests, fixes what is red | Decide that the work is done |
+| **Harness** | Stops known dangerous actions, notices known ways to switch a test off, runs the checks in isolation | Judge whether the idea itself is right |
+| **CI** (tried on a trial pull request) | Gives the final verdict by the rules of the base branch | Trust local results |
+| **Platform or security team** (next stage) | Owns the rules, access and keys | Approve every small change |
 
-## Коли рішення за людиною
+## When a person decides
 
-- Публікація змін і злиття гілок через `git push`, `git merge` і `gh pr merge`. Інші шляхи (наприклад, MCP) проєкт додає до правил сам.
-- Зміна правил, за якими перевіряють агента.
-- Видалення цілої папки проєкту або незбережених змін відомими командами.
-- Видалення чи вимкнення тесту і зміна скрипта, який запускає перевірка: вирок червоний, поки людина не погодить саме цю зміну. Погодження на комп'ютері розробника діє лише там, CI його не враховує.
-- Агент використав свої спроби (типово 3), а перевірки досі червоні.
-- У тесті зникли старі рядки, або змінилися налаштування інструментів чи файли, які запускають перевірки: harness це показує, але не блокує.
+- Publishing changes and merging branches with `git push`, `git merge` and `gh pr merge`. A project adds other routes, such as MCP, to the rules itself.
+- Changing the rules the agent is judged by.
+- Deleting a whole project folder or uncommitted changes with known commands.
+- Deleting or switching off a test, or changing a script that a check runs: the verdict is red until a person accepts that very change. An approval on a developer's computer works only there; CI does not take it into account.
+- The agent has used up its attempts (3 by default) and the checks are still red.
+- Old lines have gone from a test, or the settings of tools or the files that start the checks have changed: the harness shows this but does not block it.
 
-## Що вже працює
+## What works today
 
-- **Працює:** зупинка небезпечних дій, перевірка перед «готово», ізоляція перевірок на macOS і Linux (Linux перевірено в контейнері).
-- **Готові шаблони, ще не випробувані на справжньому GitHub:** перевірка в CI, налаштування для всієї організації, контейнер для розробника. Як їх підключити, описано в [інструкції](../../org/rollout.md).
+- **Works:** stopping dangerous actions, the check before "done", isolation of the checks on macOS and Linux.
+- **Tried on GitHub once:** the check in CI. A pull request with a switched-off test got a red verdict, see [the trial](../evidence/ci-trial.md). It does not block merging until it is made mandatory.
+- **Templates, not tried in an organisation yet:** settings for everyone, a mandatory workflow, a container for developers. How to connect them is described in the [rollout guide](../../org/rollout.md).
 
-Harness не ловить усього. Які відомі обходи він зупиняє, а які ні, показано в [переліку обходів](../evidence/evasion.md).
+The harness does not catch everything. The [list of known ways around it](../evidence/evasion.md) shows which ones it stops and which it does not.
