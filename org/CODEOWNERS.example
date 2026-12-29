@@ -1,0 +1,9 @@
+# Copy to .github/CODEOWNERS and switch on "Require review from Code Owners" for the main branch.
+# The team must have write access to the repository. The last pattern that matches wins.
+/harness.config.json   @YOUR-ORG/platform
+/.github/              @YOUR-ORG/platform
+/.claude/              @YOUR-ORG/platform
+# files that decide what the checks do: keep those your project has
+/package.json          @YOUR-ORG/platform
+/tsconfig*.json        @YOUR-ORG/platform
+/*.config.*            @YOUR-ORG/platform

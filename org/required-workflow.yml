@@ -1,0 +1,21 @@
+# Put this into a repository of the organisation that developers cannot edit, as
+# .github/workflows/harness.yml, and require it in an organisation ruleset.
+# Replace YOUR-ORG, FULL_COMMIT_SHA (twice, the same commit) and the setup command.
+name: harness
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  gate:
+    uses: YOUR-ORG/agent-harness/.github/workflows/gate.yml@FULL_COMMIT_SHA
+    with:
+      harness-repository: YOUR-ORG/agent-harness
+      harness-ref: FULL_COMMIT_SHA
+      setup: npm ci
+    # only when the repository of the harness is private
+    # secrets:
+    #   harness-token: ${{ secrets.HARNESS_READ_TOKEN }}

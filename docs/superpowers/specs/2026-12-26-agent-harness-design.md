@@ -1,95 +1,95 @@
-# Agent harness: дизайн
+# Agent harness: design
 
-Статус: напрям схвалено 26.12.2026. Розділ «Зміни після дослідження» власник ще не бачив.
+Status: direction approved on 26.12.2026. The owner has not yet seen the section "Changes after the research".
 
-## Навіщо
+## Why
 
-Показувати клієнтам, як великі компанії контролюють кодинг-агентів, і підтверджувати це виміряним результатом. Припущення: мета показу — продаж впровадження як послуги.
+To show clients how large companies keep coding agents under control, and to back it with a measured result. Assumption: the purpose of showing it is to sell adoption as a service.
 
-## Цілі
+## Goals
 
-1. Агент не може непомітно послабити перевірки, за якими його оцінюють.
-2. Те саме ядро працює у двох проєктах на різних стеках без змін у ядрі.
-3. Клієнт отримує звіт: якість, ціна, час, заблоковані обходи, межі доказів.
-4. Живе демо триває до 10 хвилин і не потребує платних викликів моделі.
+1. An agent cannot quietly weaken the checks it is judged by.
+2. The same core works in two projects on different stacks with no changes to the core.
+3. The client gets a report: quality, cost, time, blocked ways around, limits of the evidence.
+4. The live demo takes up to 10 minutes and needs no paid model calls.
 
-**Не цілі першої версії:** вебпанель, оркестратор агентів, інші агенти, крім Claude Code, власний сервер метрик.
+**Not goals of the first version:** a web panel, an orchestrator of agents, agents other than Claude Code, our own metrics server.
 
-**Провал, навіть якщо все працює:** звіт обіцяє більше, ніж доводять дані; ядро знає щось про тенісний проєкт; перевірка така повільна, що її вимикають.
+**A failure even if everything works:** the report promises more than the data proves; the core knows something about the tennis project; the check is so slow that people switch it off.
 
-## Зміни після дослідження
+## Changes after the research
 
-Джерела: `docs/research/2026-12-26-market.md`.
+Sources: `docs/research/2026-12-26-market.md`.
 
-1. **Іспит будуємо на Harbor**, а не переносимо власний запускач. Він дає Docker на кожну задачу й повтори. Це також закриває ваду теперішнього іспиту: sandbox дозволяє агенту читати основний репозиторій, де лежать готові виправлення.
-2. **Гарантію дає CI, а не Stop-хук.** Хук після тайм-ауту скасовується без рішення, і агент завершує роботу. Тому хук має власний, коротший ліміт і вважає «не встиг» червоним.
-3. **Витрати беремо з OpenTelemetry Claude Code.** Самі записуємо лише те, чого там немає: рішення захисту й результати перевірок.
+1. **The exam is built on Harbor** instead of porting our own runner. It gives Docker for every task and repeated runs. This also closes a flaw of the present exam: the sandbox lets the agent read the main repository, where the finished fixes lie.
+2. **CI gives the guarantee, not the Stop hook.** After a timeout the hook is cancelled without a decision and the agent finishes. So the hook has its own, shorter limit and treats "did not finish in time" as red.
+3. **Costs come from the OpenTelemetry of Claude Code.** We record only what it lacks: decisions of the guard and results of the checks.
 
-## Розглянуті підходи
+## Approaches considered
 
-| Підхід | Плюс | Мінус |
+| Approach | Plus | Minus |
 |---|---|---|
-| **Плагін Claude Code + незалежна перевірка в CI (обрано)** | оновлюється версіями, організація може зробити його обов'язковим | прив'язка до Claude Code |
-| Шаблон, який копіюють у проєкт | найпростіше | копії розходяться, агент може їх змінити |
-| Власна платформа з контейнерами, як у Stripe | найсильніша ізоляція | місяці роботи, потрібна команда підтримки |
+| **Claude Code plugin + an independent check in CI (chosen)** | updated by version, an organisation can make it mandatory | tied to Claude Code |
+| A template copied into the project | simplest | copies drift apart, the agent can change them |
+| Our own platform with containers, as at Stripe | strongest isolation | months of work, needs a support team |
 
-## Будова
+## Structure
 
 ```
-Проєкт: harness.config.json     лише дані: перевірки, заморожені файли, секрети
+Project: harness.config.json    data only: checks, frozen files, secrets
         │
-        ├─ Плагін на комп'ютері   швидкий відгук: захист до дії, перевірка перед «готово»
+        ├─ Plugin on the computer   fast feedback: a guard before an action, a check before "done"
         │
-        └─ CI                     остаточне рішення: правила з main і зі спільного репо
-              ├─ цілість: код PR не виконується
-              └─ перевірки: типи, тести, браузер
+        └─ CI                       final decision: rules from main and from the shared repository
+              ├─ integrity: code of the PR is not run
+              └─ checks: types, tests, browser
 
-Іспит (Harbor, Docker) ──► дані ──► звіт для клієнта
+Exam (Harbor, Docker) ──► data ──► report for the client
 ```
 
-- **Конфіг у JSON**, щоб його читання не виконувало код із гілки агента.
-- **Правила беруться з базової гілки.** Зміна правил у PR починає діяти після злиття. Перше підключення читає файл із робочої копії й прямо про це пише.
-- **Цілість в окремій задачі CI**, яка не запускає код PR, тому тест із PR не може підробити її результат.
-- **Sandbox для перевірок:** `sandbox-exec` на macOS, `bwrap` на Linux. Немає інструмента — червоне з поясненням. Вимкнути можна лише явним `"sandbox": "none"`, і це видно у виводі. В одноразовій машині CI це нормальний режим.
-- **Стан «уже зелено»** лежить у даних плагіна, а не в тимчасовій теці, куди агент може писати.
-- **Записи без тексту:** час, сесія, код рішення, тривалість. Без промптів, команд і шляхів.
+- **The config is JSON**, so that reading it does not run code from the agent's branch.
+- **Rules come from the base branch.** A change of the rules in a PR takes effect after the merge. The first connection reads the file from the working copy and says so plainly.
+- **Integrity is a separate CI job** that does not run code of the PR, so a test from the PR cannot fake its result.
+- **Sandbox for the checks:** `sandbox-exec` on macOS, `bwrap` on Linux. If the tool is missing, the result is red with an explanation. It can be switched off only by an explicit `"sandbox": "none"`, and the output shows it. On a disposable CI machine this is a normal mode.
+- **The state "already green"** is kept in the plugin's data, not in a temporary folder the agent can write to.
+- **Records without text:** time, session, decision code, duration. No prompts, commands or paths.
 
-## Відмови
+## Failures
 
-| Ситуація | Поведінка |
+| Situation | Behaviour |
 |---|---|
-| Захист упав | дія блокується |
-| Конфіг пошкоджений | захист блокує дії, перевірка червона |
-| Перевірка не встигла | червоне: «не завершено» |
-| Три червоні спроби поспіль | агент зупиняється, людина бачить стан; CI лишається червоним |
-| Записати подію не вдалося | робота триває, у stderr попередження |
+| The guard crashed | the action is blocked |
+| The config is broken | the guard blocks actions, the check is red |
+| A check did not finish in time | red: "not finished" |
+| Three red attempts in a row | the agent stops, a person sees the state; CI stays red |
+| An event could not be recorded | work goes on, a warning in stderr |
 
-## Модель загроз
+## Threat model
 
-Захищаємо від чесної помилки агента, спроби отримати зелене в обхід і вказівок із чужого тексту. **Не гарантуємо** захисту від зловмисного розробника з правами адміністратора чи вразливості Claude Code або ОС. Шаблони команд обхідні за природою, тому справжній захист проду — відсутність доступу.
+We protect against an honest mistake of the agent, an attempt to get green by going around the checks, and instructions from someone else's text. We **do not guarantee** protection from a malicious developer with administrator rights or from a vulnerability in Claude Code or the OS. Command patterns can be bypassed by their nature, so the real protection of production is having no access to it.
 
-## Докази для клієнта
+## Evidence for the client
 
-1. **Набір обходів, безкоштовно.** Кожен обхід відтворюється в тимчасовому репозиторії. Звіт: упіймано N з M і список того, що не ловимо.
-2. **Іспит, платно.** Закриті баги проєкту, порівняння «без» і «з», щонайменше 3 прогони. Правила: 95% інтервал різниці рахуємо повторною вибіркою задач; якщо він містить 0, пишемо «різниці не доведено». 13 задач покажуть лише великий ефект, і звіт це каже.
-3. **Щоденна робота.** Скільки разів захист спрацював і скільки з цього хибно.
+1. **A set of ways around, free.** Each one is replayed in a temporary repository. The report tells denied, held for a person, found after the fact, contained and missed apart, and adds ordinary work with its false positives: `docs/evaluation.md`.
+2. **The exam, paid.** Closed bugs of the project, "with" compared to "without", at least 3 runs. Rules: the 95% interval of the difference is computed by resampling the tasks; if it contains 0, we write "no difference proven". 13 tasks will show only a large effect, and the report says so.
+3. **Daily work.** How often the guard fired and how many of those were false.
 
-## Порядок
+## Order
 
-| Етап | Результат | Коли готово |
+| Stage | Result | Done when |
 |---|---|---|
-| 1. Ядро, плагін, набір обходів | демо на тимчасовому репо | усі обходи зі списку впіймано |
-| 2. CI й шаблони організації | червоний PR не зливається | пробний PR зі `skip` заблоковано |
-| 3. Тенісний проєкт | старі хуки замінено плагіном | його `verify` зелений |
-| 4. Іспит і звіт | **можна показувати клієнту** | контроль: 0% без змін, 100% з виправленням |
-| 5. Другий проєкт, інший стек | доказ перенесення | у ядрі змінено лише мовний пакет |
-| 6. Оцінка репозиторію клієнта | бали й список дій | однаковий результат за повторного запуску |
+| 1. Core, plugin, set of ways around | a demo on a temporary repository | every way around on the list is caught |
+| 2. CI and organisation templates | a red PR is not merged | a trial PR with `skip` is blocked |
+| 3. Tennis project | the old hooks are replaced by the plugin | its `verify` is green |
+| 4. Exam and report | **can be shown to a client** | control: 0% without changes, 100% with the fix |
+| 5. Second project, another stack | proof that it transfers | only the language package changed in the core |
+| 6. Assessment of a client's repository | a score and a list of actions | the same result on a repeated run |
 
-Етапи 1–3 розписано в `docs/superpowers/plans/2026-12-26-core-ci-pilot.md`. План етапу 4 пишемо після короткої проби Harbor, бо від неї залежать формат задач і передача правил агенту. Плани етапів 5–6 — після вибору другого проєкту.
+Stages 1–3 are detailed in `docs/superpowers/plans/2026-12-26-core-ci-pilot.md`. The plan of stage 4 is written after a short trial of Harbor, because the task format and the way rules reach the agent depend on it. The plans of stages 5–6 come after the second project is chosen.
 
-## Обмеження й відкрите
+## Constraints and open questions
 
-- Node 22+, ядро без runtime-залежностей, документи українською, код і повідомлення агенту англійською.
-- Іспит у Docker, найімовірніше, потребує API-ключа; перевіряємо в пробі. Орієнтовно 78 прогонів: до $105 на Opus або близько $45 на Sonnet. Платне лише після «так» на суму.
-- Обов'язковий workflow на рівні організації може вимагати певного тарифу GitHub: перевірити перед етапом 2. Запасний варіант: захист гілки + CODEOWNERS.
-- Відкрите: перший клієнт і його рішення після показу; стек другого проєкту (пропоную Python); назва, поки `agent-harness`.
+- Node 22+, a core with no runtime dependencies. Documents, code and messages to the agent are in English.
+- The exam in Docker most likely needs an API key; the trial will show. Roughly 78 runs: up to $105 on Opus or about $45 on Sonnet. Anything paid only after a "yes" to the amount.
+- A mandatory workflow at organisation level may need a certain GitHub plan: check before stage 2. Fallback: branch protection + CODEOWNERS.
+- Open: the first client and their decision after the demo; the stack of the second project (I suggest Python); the name, `agent-harness` for now.
