@@ -4,7 +4,7 @@ For a tech lead or a platform team. The files in this folder are templates: repl
 
 ## Order
 
-1. **One project, locally only.** Add `harness.config.json` to the main branch and install the plugin for developers who agreed. Watch what it stops for no good reason.
+1. **One project, locally only.** Make `harness.config.json` with `harness init`, read it, add it to the main branch, and install the plugin for developers who agreed. Watch what it stops for no good reason.
 2. **CI that does not block.** Connect the [gate](../.github/workflows/gate.yml), but do not make it mandatory yet. Fix the false alarms.
 3. **Mandatory CI.** A red PR is not merged. Only from this step on does the harness guarantee anything.
 4. **Settings for everyone.** Deploy [managed-settings.json](managed-settings.json): the plugin is on and a developer cannot switch it off.

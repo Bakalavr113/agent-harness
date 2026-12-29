@@ -16,19 +16,15 @@ You need Claude Code 2.1.295+, Node.js 22.5+ and Git. On Linux install `bubblewr
    /plugin install agent-harness --marketplace Bakalavr113/agent-harness
    ```
 
-2. Put `harness.config.json` in the root of your project. List the commands that already check your work:
+2. In the root of your project, let it write a first `harness.config.json`:
 
-   ```json
-   {
-     "version": 1,
-     "checks": [
-       { "name": "types", "cmd": ["npm", "run", "typecheck"] },
-       { "name": "tests", "cmd": ["npm", "test"] }
-     ]
-   }
+   ```sh
+   npx github:Bakalavr113/agent-harness init
    ```
 
-3. Try it, and see it red once: delete a test and run it again.
+   It finds Node.js projects (Next.js, Expo, NestJS and others) by the scripts in `package.json`, and Python projects with Django or pytest, also next to each other as in `frontend/` and `backend/`. Applied migrations of Django, Supabase and Prisma are frozen. Then it runs each check once and tells what it did not understand. An existing file is never changed, and nothing is committed.
+
+3. Read the file: `init` knows your commands, not whether they check anything. See it red once: delete a test, run this, and put the test back.
 
    ```sh
    npx github:Bakalavr113/agent-harness verify
@@ -110,7 +106,7 @@ flowchart TD
 
 ## Which projects fit?
 
-Claude Code is the native hook integration. The standalone CLI exposes `verify` and `approve`. Other agents need their own lifecycle integration. The harness itself requires Node.js even when the project uses another language.
+Claude Code is the native hook integration. The standalone CLI exposes `init`, `verify` and `approve`. Other agents need their own lifecycle integration. The harness itself requires Node.js even when the project uses another language.
 
 | Project family | What you can use today | What to validate in your repository |
 | --- | --- | --- |
@@ -140,14 +136,14 @@ For an Expo project using npm, put `harness.config.json` in the project root and
 }
 ```
 
-For Python, configure test globs such as `tests/**/*.py` and a command such as `["python3", "-m", "pytest"]`. For Rust, try `["cargo", "test"]` with dependencies available locally. Checks run concurrently under a shared budget. Confirm they work in isolation and detect a known bad change before relying on them.
+For Django and pytest `init` adds the test globs and commands. Settings that read `.env` make its checks red, because checks cannot read keys: skip that file when `CI` is set and give test values as defaults. For Rust, try `["cargo", "test"]` with dependencies available locally. Checks run concurrently under a shared budget. Confirm they work in isolation and detect a known bad change before relying on them.
 
 ## Demo limitations and next steps
 
 - The scenarios are scripted and chosen by us. Matching all of them shows that known behavior did not change, not how much of real misuse is caught.
 - Browser tests are judged by their text only. No browser is started.
 - On macOS a detached system program that a scenario leaves behind may not be proven to belong to the run. It is then left alive and the run is not published while it works in the test folder.
-- Project discovery, automatic stack presets, task-specific acceptance contracts and autonomous planning are future work. The next useful experiment is a paired trial on real tasks with an independent grader.
+- `init` knows Node.js, Django and pytest. For other stacks write the file by hand. Task-specific acceptance contracts and autonomous planning are future work. The next useful experiment is a paired trial on real tasks with an independent grader.
 
 For engineering details see [evaluation](docs/evaluation.md). For adoption see [team roles](docs/client/roles.md) and [organization rollout](org/rollout.md).
 

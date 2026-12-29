@@ -26,8 +26,10 @@ const isText = (v) => typeof v === 'string' && v !== ''
 const isTextList = (v) => Array.isArray(v) && v.every(isText)
 const isPositiveInt = (v) => Number.isInteger(v) && v > 0
 
+export const DEFAULT_TESTS = ['**/*.{test,spec}.*', '**/__tests__/**']
+
 const defaults = () => ({
-	tests: ['**/*.{test,spec}.*', '**/__tests__/**'],
+	tests: [...DEFAULT_TESTS],
 	frozen: [],
 	rules: [],
 	secrets: ['.env', '.env.*'],
