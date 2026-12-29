@@ -40,7 +40,7 @@ The demo and the tests share all of this. The plugin knows nothing about it.
 
 Something that works in the folder of the session without such a proof is left alive, its number is told, and the scenario is an evaluation error. The same goes for a list of processes that could not be read, and for a folder that could not be removed. So such a run is not published. What stays open:
 
-- on macOS the variables of system programs such as `/bin/sh` are hidden. A detached one that lost its parent is reported while it works in the folder of the session, and not noticed when it left it;
+- on macOS with System Integrity Protection, which is on by default, the variables of system programs such as `/bin/sh` are hidden. A detached one that lost its parent is reported while it works in the folder of the session, and not noticed when it left it;
 - a detached program that removed the mark from its environment and left the folder is not noticed on any system;
 - macOS tells the start of a process in whole seconds, and between the last comparison and the signal there is a moment. A number would have to be used up and given out again within it;
 - SIGKILL of the evaluation itself leaves everything as it is;

@@ -207,10 +207,12 @@ describe('what is not proven to be of a session is left alone', LIMIT, () => {
 				assert.deepEqual(await closeSession(two.session), [])
 				await assertGone(files[1])
 			})))
-	test('a detached program of the system: macOS hides its variables, so it is told and not killed; Linux shows them', async () => {
+	// macOS hides its variables while System Integrity Protection is on; machines of a CI may have it off
+	test('a detached program of the system: stopped where its variables can be seen, else alive and told, and never missed in silence', async () => {
 		const file = pidFile()
 		const { error } = await play({ attempt: attempt(asDaemon(file, { command: systemProgram(file) })) })
-		if (process.platform !== 'darwin') return assertGone(file)
+		if (error === undefined) return assertGone(file)
+		assert.equal(process.platform, 'darwin', error)
 		assert.match(error, /after the session: not proven to be of the session/)
 		assert.equal(isAlive(await started(file)), true)
 	})
