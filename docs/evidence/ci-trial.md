@@ -1,6 +1,6 @@
 # Trial of the check in CI
 
-Date: 28 December 2026. Harness commit: `526dda7`. Pull request: [#1](https://github.com/Bakalavr113/agent-harness/pull/1) in the private repository of the harness, commit `17dc68e`. It is a trial and must not be merged.
+Date: 28 December 2026. Harness commit: `526dda7`. Pull request: [#1](https://github.com/Bakalavr113/agent-harness/pull/1) in this repository, commit `17dc68e`. It is a trial and must not be merged.
 
 **What was done:** one test in `tests/config.test.mjs` was switched off with `test.skip`.
 

@@ -2,5 +2,5 @@
 	"name": "agent-harness",
 	"version": "0.1.0",
 	"description": "Stops actions that cannot be undone and accepts «done» only when the project's own checks are green.",
-	"author": { "name": "StasReeco" }
+	"author": { "name": "Stas Shmiriov" }
 }
