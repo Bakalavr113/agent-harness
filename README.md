@@ -1,8 +1,42 @@
 # Agent Harness
 
+[![ci](https://github.com/Bakalavr113/agent-harness/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Bakalavr113/agent-harness/actions/workflows/ci.yml)
+
 A Claude Code plugin that checks tool requests before execution and verifies changes when the agent says it is done. This repository includes a **scripted demo** that runs the real plugin hooks in temporary Git projects. No model, API key or Claude Code session is needed for the demo.
 
 [Open the recorded demo](docs/evidence/evasion.md) · [Read the evaluation method](docs/evaluation.md) · [Inspect the CI trial](docs/evidence/ci-trial.md)
+
+## Use it in your project
+
+You need Claude Code 2.1.295+, Node.js 22.5+ and Git. On Linux install `bubblewrap` as well.
+
+1. Install the plugin in Claude Code, then start a new session:
+
+   ```
+   /plugin install agent-harness --marketplace Bakalavr113/agent-harness
+   ```
+
+2. Put `harness.config.json` in the root of your project. List the commands that already check your work:
+
+   ```json
+   {
+     "version": 1,
+     "checks": [
+       { "name": "types", "cmd": ["npm", "run", "typecheck"] },
+       { "name": "tests", "cmd": ["npm", "test"] }
+     ]
+   }
+   ```
+
+3. Try it, and see it red once: delete a test and run it again.
+
+   ```sh
+   npx github:Bakalavr113/agent-harness verify
+   ```
+
+4. Commit the file to the main branch and push. The rules are read from there, so a branch cannot loosen the rules it is judged by.
+
+A project without this file is left alone, so the plugin can stay on everywhere. Checks run without network access beyond this machine and without your keys. To hold back a merge as well, add the [CI gate](org/rollout.md). [More examples](#example-project-configuration) are below.
 
 ## Run the demo
 
@@ -116,3 +150,7 @@ For Python, configure test globs such as `tests/**/*.py` and a command such as `
 - Project discovery, automatic stack presets, task-specific acceptance contracts and autonomous planning are future work. The next useful experiment is a paired trial on real tasks with an independent grader.
 
 For engineering details see [evaluation](docs/evaluation.md). For adoption see [team roles](docs/client/roles.md) and [organization rollout](org/rollout.md).
+
+## License
+
+[MIT](LICENSE)
