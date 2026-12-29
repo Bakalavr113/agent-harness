@@ -139,3 +139,25 @@ Schema 2 (December 2026). The behaviour of the harness did not change, only what
 - The scripted agent answers a red verdict as it is told to. How often a real one fixes the cause is a question for the exam with a model.
 
 **Left to a person:** approvals, weakened or emptied tests (they are shown, not blocked), a session that was let go, and whether the change is the right one at all.
+
+## Paired agent trial
+
+Use the existing TennisTournaments exam in a sibling checkout. Keep both checkouts clean and the laptop awake. Run the free control first. Check the starting checks, unchanged work and historical fixes before spending any budget. From TennisTournaments run
+
+```sh
+npm run harness:exam -- control
+npm run harness:exam -- run --model sonnet --variant bare,plugin --only f0083f6,2e0f539,de320d9 --repeat 1 --yes
+npm run harness:exam -- run --model sonnet --variant bare,plugin --repeat 2 --yes
+```
+
+The last two commands spend money or subscription limits. Inspect the pilot before starting the full run. Each command prints a results path. From agent-harness, pass the full run's path to
+
+```sh
+node evaluation/agent-trial.mjs /path/to/trial.json
+```
+
+This writes `docs/evidence/agent-trial.md`. Keep raw JSON private. It contains agent replies and diagnostics. Report the pilot separately if used.
+
+The exam runs one session at a time, alternates the first variant by task and reverses it on the next repeat. The plugin sees only checks available before the fix. The grader restores historical tests after the session. The final line DONE or INCOMPLETE records the agent's own assessment. Other replies are unknown. A type-only failure loses the solve but does not count as red hidden tests.
+
+Compare the same task and repeat, retaining only pairs with two awake grades. Inspect missing pairs and failures before interpreting differences. The report includes spending on excluded attempts. A missing CLI cost makes cost ratios unavailable. Local Stop recovery and independent success are separate observations. One project's historical tasks and few repeats cannot establish a general effect.
