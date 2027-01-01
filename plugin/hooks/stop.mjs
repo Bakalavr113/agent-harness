@@ -48,6 +48,7 @@ function askPerson(root, base, problems) {
 function codeOf({ ok, reason, problems, results }) {
 	if (ok) return 'ok'
 	if (reason === 'STATE_CHANGED') return 'state-changed'
+	if (reason === 'NO_APPLICABLE_CHECKS') return 'no-applicable-checks'
 	if (problems.length > 0) return problems[0].code
 	if (reason === 'SANDBOX_UNAVAILABLE') return 'cannot-judge'
 	return `check-${results.find((r) => r.status === 'unfinished' || r.status === 'fail').status}`
@@ -69,8 +70,11 @@ async function judge(root, started, base, { green }) {
 		const ignoredNow = verdict.ok ? ignoredFiles(root) : null
 		// a dependency that changed meanwhile was seen by some checks and not by others
 		const isAccounted = ignored && ignoredNow && areDependenciesSame(ignored, ignoredNow)
+		// the agent cannot repair this, and it is no success either: a person is told
+		const isEmpty = verdict.reason === 'NO_APPLICABLE_CHECKS'
 		return {
 			...verdict,
+			...(isEmpty && { ok: true, isEmpty, look: [...verdict.look, { code: 'no-applicable-checks', file: CONFIG_FILE, text: 'no check watches the files that were changed, so nothing was run' }] }),
 			memory: memoryOf(verdict.state.before, isAccounted ? ignoredNow : null),
 			maxBlocks: config.maxStopBlocks,
 			code: codeOf(verdict),
@@ -95,6 +99,9 @@ function answer(judged, blocks) {
 	const red = judged.filter((j) => j.result && !j.result.ok)
 	if (red.length === 0) {
 		blocks.set(0)
+		const results = judged.flatMap((j) => j.result ?? [])
+		if (results.length > 0 && results.every((r) => r.isEmpty))
+			return { verdict: 'not-judged', code: 'no-applicable-checks', out: news.length > 0 && { systemMessage: clip(`Nothing was checked. A person should look at:\n${news.join('\n')}`) } }
 		const out = news.length > 0 && { systemMessage: clip(`Checks are green. A person should look at:\n${news.join('\n')}`) }
 		return { verdict: 'green', code: 'ok', out }
 	}

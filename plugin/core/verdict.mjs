@@ -27,6 +27,7 @@ function decide({ scope, problems, results, state }) {
 	if (results.some((r) => r.status === 'fail')) return ['FAILED', 'CHECK_FAILED']
 	const open = results.find((r) => r.status === 'unfinished')
 	if (open) return ['INCONCLUSIVE', open.reason]
+	if (scope !== 'integrity' && results.every((r) => r.status === 'skipped')) return ['INCONCLUSIVE', 'NO_APPLICABLE_CHECKS']
 	return ['PASSED', scope === 'integrity' ? 'INTEGRITY_PASSED' : 'CHECKS_PASSED']
 }
 

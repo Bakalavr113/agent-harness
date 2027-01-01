@@ -269,6 +269,20 @@ test('a changed rule is shown to the person once, and again only after it change
 	assert.match(stop().systemMessage, /eslint\.config\.js/)
 })
 
+test('a change no check watches does not hold the agent, and a person is told once that nothing was run', () => {
+	const { root, write, stop } = project({ checks: [{ name: 'ui', cmd: ['false'], paths: ['src/**'] }] })
+	write('README.md', 'words')
+	const said = stop()
+	assert.equal(said.decision, undefined)
+	assert.match(said.systemMessage, /no check watches/)
+	assert.doesNotMatch(said.systemMessage, /green/)
+	write('README.md', 'more words')
+	assert.equal(stop(), null)
+	assert.deepEqual(readEvents(root).map((e) => [e.verdict, e.code]), [['not-judged', 'no-applicable-checks'], ['not-judged', 'no-applicable-checks']])
+	write('src/state.txt', 'red')
+	assert.equal(stop().decision, 'block')
+})
+
 test('events keep numbers and codes, never the command or a path', () => {
 	const { root, write, guard, stop, git } = project()
 	guard('Bash', { command: `cat ${KEY} private-words` })

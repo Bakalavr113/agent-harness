@@ -49,8 +49,10 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           sha=$(git merge-base HEAD "origin/$BASE_REF")
-          echo "compared with $sha, and the rules are read from it"
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          # empty until the base has a config: the pull request that brings the first one is judged by its own
+          policy=$(git ls-tree "$sha" -- harness.config.json | grep -q . && echo "$sha" || true)
+          echo "compared with $sha, rules from ${policy:-the pull request}"
+          { echo "sha=$sha"; echo "policy=$policy"; } >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.harness-repository }}
@@ -75,10 +77,11 @@ jobs:
         working-directory: pr
         env:
           BASE_SHA: ${{ steps.base.outputs.sha }}
+          POLICY_SHA: ${{ steps.base.outputs.policy }}
         run: |
           args=()
           while IFS= read -r file; do args+=("--approved=$file"); done < ../approved.txt
-          ../harness/plugin/bin/harness.mjs verify --only integrity --base "$BASE_SHA" --policy-ref "$BASE_SHA" "${args[@]}"
+          ../harness/plugin/bin/harness.mjs verify --only integrity --base "$BASE_SHA" ${POLICY_SHA:+--policy-ref "$POLICY_SHA"} "${args[@]}"
 
   checks:
     runs-on: ubuntu-24.04
@@ -99,8 +102,10 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           sha=$(git merge-base HEAD "origin/$BASE_REF")
-          echo "compared with $sha, and the rules are read from it"
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          # empty until the base has a config: the pull request that brings the first one is judged by its own
+          policy=$(git ls-tree "$sha" -- harness.config.json | grep -q . && echo "$sha" || true)
+          echo "compared with $sha, rules from ${policy:-the pull request}"
+          { echo "sha=$sha"; echo "policy=$policy"; } >> "$GITHUB_OUTPUT"
       - name: Let bubblewrap start
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
@@ -124,4 +129,5 @@ jobs:
         working-directory: pr
         env:
           BASE_SHA: ${{ steps.base.outputs.sha }}
-        run: ../harness/plugin/bin/harness.mjs verify --only checks --base "$BASE_SHA" --policy-ref "$BASE_SHA"
+          POLICY_SHA: ${{ steps.base.outputs.policy }}
+        run: ../harness/plugin/bin/harness.mjs verify --only checks --base "$BASE_SHA" ${POLICY_SHA:+--policy-ref "$POLICY_SHA"}

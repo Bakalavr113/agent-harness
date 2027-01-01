@@ -3,6 +3,7 @@
  * was not proven is not green. `reason` of an unfinished one says why it has no result.
  */
 import { spawn } from 'node:child_process'
+import { askForReport } from './evidence.mjs'
 import { matches } from './globs.mjs'
 import { keyVariables } from './keys.mjs'
 
@@ -38,7 +39,8 @@ function checkEnv(allowed) {
 function runOne(root, check, { env, budgetMs, wrap, running }) {
 	const started = Date.now()
 	const limitMs = Math.min(check.timeoutSec * 1000, budgetMs)
-	const [cmd, ...args] = wrap(check.cmd)
+	const report = check.evidence && askForReport(root, check)
+	const [cmd, ...args] = wrap(report?.cmd ?? check.cmd)
 	const isWrapped = cmd !== check.cmd[0]
 	return new Promise((resolve) => {
 		const child = spawn(cmd, args, {
@@ -56,14 +58,15 @@ function runOne(root, check, { env, budgetMs, wrap, running }) {
 		child.stderr.setEncoding('utf8').on('data', add)
 
 		let timer
-		const done = (status, { note = '', reason } = {}) => {
+		const done = (status, { note = '', reason, evidence } = {}) => {
 			clearTimeout(timer)
 			killGroup(child)
+			report?.close()
 			running.delete(child)
 			// a process that left the group may still hold the pipes open
 			child.stdout.destroy()
 			child.stderr.destroy()
-			resolve({ name: check.name, status, ...(reason && { reason }), ms: Date.now() - started, out: tail(`${tail(out)}\n${note}`) })
+			resolve({ name: check.name, status, ...(reason && { reason }), ms: Date.now() - started, out: tail(`${tail(out)}\n${note}`), ...(evidence && { evidence }) })
 		}
 		timer = setTimeout(() => done('unfinished', { reason: 'CHECK_TIMEOUT', note: `stopped after ${limitMs / 1000} s without a result` }), limitMs)
 		child.on('error', (e) => done('unfinished', { reason: 'CHECK_NOT_STARTED', note: e.message }))
@@ -71,10 +74,12 @@ function runOne(root, check, { env, budgetMs, wrap, running }) {
 			clearTimeout(timer)
 			killGroup(child)
 			const finish = () => {
-				if (code === 0) return done('ok')
+				const { evidence, problem } = report?.read() ?? {}
+				if (code === 0 && evidence?.tests.failed > 0) return done('fail', { note: 'the exit code is 0, but the report has tests that failed', evidence })
+				if (code === 0) return problem ? done('unfinished', { reason: 'EVIDENCE_MISSING', note: problem, evidence }) : done('ok', { evidence })
 				const failed = isWrapped && out.trim().match(WRAPPER_FAILED)
 				if (failed) return done('unfinished', { reason: failed[2] ? 'CHECK_NOT_STARTED' : 'SANDBOX_UNAVAILABLE' })
-				done('fail', { note: signal ? `ended by ${signal}` : '' })
+				done('fail', { note: signal ? `ended by ${signal}` : '', evidence })
 			}
 			timer = setTimeout(finish, DRAIN_MS)
 			child.on('close', finish)

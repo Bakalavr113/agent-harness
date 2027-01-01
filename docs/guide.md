@@ -78,7 +78,7 @@ Claude Code is the native hook integration. The standalone CLI exposes `init`, `
 | --- | --- | --- |
 | Node.js, JavaScript, TypeScript, React, Next.js, Vue, Angular, NestJS | Node fixture, JS test patterns and package script checks | Actual framework commands, dependencies and test discovery |
 | React Native and Expo | JS/TS checks such as type checking, ESLint and Jest | Device or simulator tests and native builds need separate setup |
-| Monorepos with pnpm, Nx or Turborepo | Root commands and per-check path filters | Shared package changes and workspace coverage |
+| Monorepos with pnpm, Nx or Turborepo | Root commands and per-check path filters, see [which checks run](#which-checks-run) | Shared package changes and workspace coverage |
 | Python, Django, FastAPI | Configurable test paths and selected pytest/unittest skip patterns | Interpreter, environment and naming conventions |
 | PostgreSQL and Supabase | Protect applied migrations with frozen file patterns | Database state and schema correctness require dedicated checks |
 | Go, Rust, JVM, .NET, Flutter, Swift, Kotlin | Run a configured executable from the project root | Toolchains, caches, time limits and language-specific integrity rules |
@@ -103,6 +103,106 @@ For an Expo project using npm, put `harness.config.json` in the project root and
 ```
 
 For Django and pytest `init` adds the test globs and commands. Settings that read `.env` make its checks red, because checks cannot read keys: skip that file when `CI` is set and give test values as defaults. For Rust, try `["cargo", "test"]` with dependencies available locally. Checks run concurrently under a shared budget. Confirm they work in isolation and detect a known bad change before relying on them.
+
+## Verdicts
+
+`harness verify` answers about the configured checks and the integrity rules only. GREEN does not say that the work meets its requirements, and a changed assertion is shown as `LOOK` for a person to read.
+
+| Verdict | Exit | `ok` | Meaning |
+| --- | ---: | --- | --- |
+| `PASSED` | 0 | `true` | Everything that was asked for ran and was green |
+| `FAILED` | 1 | `false` | A check ran and returned nonzero, or an integrity rule was broken |
+| `INCONCLUSIVE` | 2 | `false` | Something did not run, did not finish or cannot be trusted, so neither is proven |
+
+When several things happen at once: a changed state makes the whole run `INCONCLUSIVE`. Otherwise a failure that was seen gives `FAILED`, and `incomplete` names the checks without a result. Nothing is dropped: `results` and `problems` always hold every check and every problem.
+
+| `reason` | When |
+| --- | --- |
+| `CHECKS_PASSED`, `INTEGRITY_PASSED` | `PASSED`; the second one for `--only integrity` |
+| `INTEGRITY_VIOLATION`, `CHECK_FAILED` | `FAILED`; the first one wins when both are true |
+| `STATE_CHANGED` | The project was not the same before and after the checks |
+| `NO_APPLICABLE_CHECKS` | The `paths` of every check left it out |
+| `CHECK_TIMEOUT`, `CHECK_NOT_STARTED`, `EVIDENCE_MISSING` | The first unfinished check: its time was up, its program is missing, or it did not show which tests ran |
+| `SANDBOX_UNAVAILABLE` | Checks are never run without the sandbox instead |
+| `CONFIG_MISSING`, `CONFIG_INVALID`, `REF_UNAVAILABLE`, `POLICY_UNAVAILABLE`, `NOT_A_REPOSITORY`, `USAGE`, `INTERNAL_ERROR` | Nothing was judged, `error` says why |
+
+A command that runs and then does not find a program (`sh -c missing`, `npm run` with a missing tool) returned nonzero, so it is `CHECK_FAILED`.
+
+### JSON
+
+With `--json` stdout is one JSON document, also for an error. Explanations of errors go to stderr as well.
+
+| Field | Content |
+| --- | --- |
+| `schemaVersion` | `1`. New fields and new reasons may be added to it; a changed meaning gets another number |
+| `verdict`, `reason`, `ok`, `scope` | As above; `scope` is `full`, `integrity` or `checks` |
+| `summary` | `configured`, `started`, `passed`, `failed`, `skipped`, `unfinished`. The last four add up to `configured`; with `--only integrity` only `configured` is counted. `started` counts commands that really ran: not skipped ones, and not those with `CHECK_NOT_STARTED` or `SANDBOX_UNAVAILABLE` |
+| `incomplete` | Names of the unfinished checks |
+| `results` | `name`, `status` (`ok`, `fail`, `unfinished`, `skipped`), `ms`, `out`, and `reason` for an unfinished one, `evidence` where it was asked for |
+| `problems`, `look`, `withheld`, `sandbox` | As in 0.1 |
+| `baseSha`, `headSha` | What was compared |
+| `policySha`, `configFrom` | Where the rules come from: `base`, `policy-ref`, or `worktree` with `policySha: null` |
+| `state` | `before`, `after`, `stable`, `changed`, `appeared` |
+| `error` | Only when something could not be judged |
+
+`null` means that the value is not known, which is the case for everything except the first lines when nothing was judged. An empty list means that it was looked at and nothing was found.
+
+```json
+{"schemaVersion":1,"verdict":"INCONCLUSIVE","reason":"CHECK_NOT_STARTED","ok":false,"summary":{"configured":2,"started":1,"passed":1,"failed":0,"skipped":0,"unfinished":1},"incomplete":["lint"],"scope":"full","problems":[],"look":[],"results":[{"name":"tests","status":"ok","ms":412,"out":""},{"name":"lint","status":"unfinished","reason":"CHECK_NOT_STARTED","ms":9,"out":"sandbox-exec: execvp() of 'eslint' failed: No such file or directory"}],"withheld":[],"configFrom":"base","sandbox":"auto","baseSha":"…","policySha":"…","headSha":"…","state":{"before":"…","after":"…","stable":true,"changed":[],"appeared":[]}}
+```
+
+The Stop hook has its own protocol and does not use exit codes: whatever is not green holds the agent back, up to `maxStopBlocks` times. One case is different. When no check watches what was changed, the agent cannot repair that, so the session may end and a person is told that nothing was run.
+
+### Which rules apply
+
+`--base` chooses what the work is compared with. It does not choose the rules: these come from the commit where the branch left the main branch of the remote (`origin/HEAD`, else `origin/main`). So a task can be compared with an earlier commit of the same branch and is still judged by rules the branch cannot change. `--policy-ref <commit>` takes the rules from that very commit.
+
+- **Named policy.** When the commit or the config in it is missing, the answer is exit code 2. Nothing else is taken in its place.
+- **First connection.** While the main branch has no config, the one at the merge base with `--base` counts, then the working copy. `configFrom` and `policySha` say which.
+- **No remote.** There is no main branch to trust, so the rules come from the base. Stop uses the commit the session began at.
+- **The main branch cannot be found**, and there is a remote: `--base` decides only when it names a branch of the remote. Else it is exit code 2, and `--policy-ref` is needed.
+
+Both jobs of the [gate](../.github/workflows/gate.yml) give one commit as `--base` and as `--policy-ref`. Until that commit has a config, they leave `--policy-ref` out. What a person accepted goes only to the `integrity` job and is listed in `look`.
+
+### Which state was judged
+
+`headSha` does not describe uncommitted work. `state.before` also covers the index, every file that differs from the base with its mode, files git does not know yet, and the rules. It is taken before the checks and after them.
+
+- A difference gives `STATE_CHANGED`, and `state.changed` names it. A check that edits files of the project, such as a formatter that writes, does this too.
+- A new file that git does not know, for example a report, is listed in `state.appeared` and does not spoil the verdict, unless it is a test, a frozen file or a rule. Put such output into `.gitignore`.
+- Two equal ends do not prove that nothing changed in between. Files ignored by git, programs of the machine and services are not part of this state.
+
+Stop does not repeat checks for a state that was green. It remembers the files git ignores too, by date and size, so an updated package means another run. It always runs again when these files cannot be accounted for: a package folder linked from outside the project, another repository inside it, or a project in a subfolder of its repository.
+
+### Which checks run
+
+A check with `paths` is left out when none of them has changed. When that leaves nothing, the answer is `NO_APPLICABLE_CHECKS` with exit code 2, and the `checks` job of CI is red. If changes of documents only should pass, add one cheap check without `paths`; `--only integrity` needs no checks at all.
+
+`init` writes `paths` only for a folder that stands by itself. A package in a workspace, one that relies on the lock file of the root, and one that links to files next to it are checked after every change.
+
+### Which tests ran
+
+Exit code 0 of a test runner does not say that a test ran. A check that calls `node --test` itself may have to show it:
+
+```json
+{ "name": "tests", "cmd": ["node", "--test"], "evidence": { "runner": "node-test", "cases": ["the draw is shown"] } }
+```
+
+The harness adds a reporter to the command and reads the events of the runner, not its text. No tests, only skipped or `todo` ones, or only files without a test give `EVIDENCE_MISSING`. So does a name from `cases`, which is optional, unless every test with that name passed. A test that failed is still `CHECK_FAILED`. Node.js 22.5 and 24 were tried.
+
+- Names are compared without the names of their suites. A test that has the path of its own file as its name cannot be told from a file without tests and does not count.
+- `npm test` cannot be used here: behind a script the runner cannot be asked. Other runners are judged by their exit code, as before.
+- The report is written by the process that runs the tests. It shows a mistake, it does not stop a forgery, and it does not say that a test asserts anything.
+
+### Coming from 0.1
+
+- **Exit code 2 in the place of 1** for a check whose program is missing or whose time was up. The missing program now has the status `unfinished` instead of `fail`. Both were and are not green, so a job that requires exit code 0 stays red.
+- **Exit code 2 in the place of 0** when the `paths` of all checks left them out, and when the project changes while it is checked.
+- **Exit code 1 in the place of 2** when there is no sandbox and an integrity rule is broken: the broken rule is now told.
+- **`--base` with a commit of the branch** no longer changes the rules. Add `--policy-ref` with the same commit for the old behavior.
+- **Configs that `init` wrote before** keep their `paths`, `init` never changes a file. In a workspace, delete `paths` from the checks of packages that use shared code or the lock file of the root.
+- **`evidence` in the config** is an unknown key for 0.1, so update the harness everywhere first, also the commit in the required workflow. `--policy-ref` in the gate needs the harness of the same commit.
+- **Stop** runs the checks once more after a commit, because the commit is part of the state.
 
 ## Demo limitations and next steps
 

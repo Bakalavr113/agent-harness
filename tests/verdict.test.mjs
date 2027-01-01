@@ -87,6 +87,28 @@ describe('the verdict, its reason and the exit code', () => {
 	})
 })
 
+describe('when no check watches what has changed', () => {
+	const only = { paths: ['src/**'] }
+	const docs = (checks) => {
+		const p = project(checks)
+		p.write('README.md', 'words')
+		return p.root
+	}
+	test('nothing was run, and that is not green', () => {
+		for (const args of [[], ['--only', 'checks']]) {
+			const r = verify(docs([node('ui', '0', only)]), args)
+			assert.deepEqual([...is(r), r.summary], ['INCONCLUSIVE', 'NO_APPLICABLE_CHECKS', 2, counts(1, 0, 0, 0, 1, 0)])
+		}
+	})
+	test('one check without paths is enough', () => assert.deepEqual(is(verify(docs([node('ui', '0', only), GOOD]))), ['PASSED', 'CHECKS_PASSED', 0]))
+	test('integrity has its own answer', () => assert.equal(verify(docs([node('ui', '0', only)]), ['--only', 'integrity']).exit, 0))
+	test('a broken rule is still a failure', () => {
+		const { root, write } = project([node('ui', '0', only)])
+		write('a.test.js', "test.skip('a', f)\n")
+		assert.deepEqual(is(verify(root)), ['FAILED', 'INTEGRITY_VIOLATION', 1])
+	})
+})
+
 describe('an error has the same shape, and what is not known is null', () => {
 	const refused = (r, reason, says) => {
 		assert.deepEqual(is(r), ['INCONCLUSIVE', reason, 2])

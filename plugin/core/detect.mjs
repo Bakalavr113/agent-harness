@@ -30,6 +30,8 @@ const MANAGERS = [
 	['', 'npm', (dir) => ['--prefix', dir]],
 ]
 
+const LOCKS = ['package-lock.json', 'npm-shrinkwrap.json', ...MANAGERS.map(([lock]) => lock).filter(Boolean)]
+
 const why = (script) => {
 	if (/no test specified/.test(script)) return 'only says that there are no tests'
 	if (/--watch(All)?\b(?!=false)/.test(script)) return 'watches files and never ends'
@@ -53,7 +55,7 @@ export function detect(root) {
 	/** folders that hold a file with one of these names, the root first */
 	const foldersWith = (pattern) => [...new Set(ours.filter((f) => pattern.test(f)).map(dirname))].filter((dir) => dir === '.' || dir.split('/').length <= MAX_DEPTH).sort()
 
-	const add = (dir, name, cmd) => checks.push(dir === '.' ? { name, cmd } : { name: `${dir} ${name}`, cmd, paths: [`${dir}/**`] })
+	const add = (dir, name, cmd, { isAlone = true } = {}) => checks.push({ name: dir === '.' ? name : `${dir} ${name}`, cmd, ...(dir !== '.' && isAlone && { paths: [`${dir}/**`] }) })
 	const say = (dir, text) => unsure.push(dir === '.' ? text : `${dir}: ${text}`)
 	const isPlain = (dir) => PLAIN.test(dir) || (say(dir, 'the name of this folder has signs that commands and patterns read in another way, so it is left out'), false)
 
@@ -77,6 +79,16 @@ export function detect(root) {
 		return true
 	}
 
+	const workspaces = foldersWith(/(^|\/)(package\.json|pnpm-workspace\.yaml|lerna\.json|nx\.json)$/).filter(
+		(dir) => ['pnpm-workspace.yaml', 'lerna.json', 'nx.json'].some((name) => has(dir, name)) || (has(dir, 'package.json') && /"workspaces"\s*:/.test(read(join(dir, 'package.json')))),
+	)
+	/** a package that may use something outside its folder is not checked by the changes in the folder only */
+	const isAlone = (dir, uses) =>
+		!workspaces.some((top) => top !== dir && (top === '.' || dir.startsWith(`${top}/`))) &&
+		(LOCKS.some((lock) => has(dir, lock)) || !LOCKS.some((lock) => has('.', lock))) &&
+		!Object.values(uses).some((version) => /^(file|link|portal|workspace):/.test(version)) &&
+		!(has(dir, 'tsconfig.json') && /"\.\.\//.test(read(join(dir, 'tsconfig.json'))))
+
 	/** → whether it gave at least one check */
 	function node(dir) {
 		let pack
@@ -90,15 +102,16 @@ export function detect(root) {
 		const uses = { ...dependencies, ...devDependencies }
 		const [, manager, inFolder] = MANAGERS.find(([lock]) => lock === '' || has(dir, lock) || has('.', lock))
 		const before = checks.length
+		const reach = { isAlone: isAlone(dir, uses) }
 		for (const [kind, names] of Object.entries(SCRIPTS)) {
 			const there = names.filter((name) => typeof scripts[name] === 'string')
 			const good = there.find((name) => why(scripts[name]) === null)
-			if (good) add(dir, kind, [manager, ...(dir === '.' ? [] : inFolder(dir)), 'run', good])
+			if (good) add(dir, kind, [manager, ...(dir === '.' ? [] : inFolder(dir)), 'run', good], reach)
 			else for (const name of there) say(dir, `the script "${name}" ${why(scripts[name])}, so it is left out`)
 			if (there.length > 0 || kind !== 'types' || !has(dir, 'tsconfig.json')) continue
 			// such a file only points to others, and the compiler would look at nothing and be green
 			if (/"references"\s*:/.test(read(join(dir, 'tsconfig.json')))) say(dir, 'tsconfig.json has references: add a script "typecheck" that checks all of them')
-			else if (uses.typescript) add(dir, kind, [join(dir, 'node_modules/.bin/tsc'), '--noEmit', '-p', dir])
+			else if (uses.typescript) add(dir, kind, [join(dir, 'node_modules/.bin/tsc'), '--noEmit', '-p', dir], reach)
 			else say(dir, 'tsconfig.json is there, but typescript is not a dependency: add a script "typecheck"')
 		}
 		const mine = checks.slice(before)
@@ -106,7 +119,7 @@ export function detect(root) {
 		if (isAsked && !mine.some((c) => c.name.endsWith('tests'))) say(dir, 'no check runs tests here, so broken code can be green')
 		if (mine.length === 0) return false
 		const framework = Object.keys(FRAMEWORKS).find((name) => uses[name])
-		found.push(`${dir === '.' ? 'root' : dir}: ${framework ? FRAMEWORKS[framework] : 'Node.js'}, scripts run by ${manager}`)
+		found.push(`${dir === '.' ? 'root' : dir}: ${framework ? FRAMEWORKS[framework] : 'Node.js'}, scripts run by ${manager}${dir === '.' || reach.isAlone ? '' : '; it may use files outside its folder, so it is checked after every change'}`)
 		if (Object.keys(uses).length > 0 && !has(dir, 'node_modules') && !has('.', 'node_modules')) say(dir, 'dependencies are not installed yet, so its checks may be red')
 		return true
 	}

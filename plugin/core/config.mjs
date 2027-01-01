@@ -3,7 +3,7 @@
  * the branch being checked. A mistake in it is an error with the name of the key, not a guess.
  */
 import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { runGit } from './git.mjs'
 
 export const CONFIG_FILE = 'harness.config.json'
@@ -54,7 +54,7 @@ function onlyKeys(value, allowed, where = '') {
 function parseCheck(check, i, all) {
 	const at = `checks[${i}]`
 	if (!isObject(check)) fail(`${at} must be an object`)
-	onlyKeys(check, ['name', 'cmd', 'timeoutSec', 'paths'], `${at}: `)
+	onlyKeys(check, ['name', 'cmd', 'timeoutSec', 'paths', 'evidence'], `${at}: `)
 	if (!isText(check.name)) fail(`${at}.name must be a non-empty string`)
 	if (all.findIndex((c) => c?.name === check.name) !== i) fail(`${at}.name "${check.name}" is used twice`)
 	if (!isTextList(check.cmd) || check.cmd.length === 0)
@@ -64,7 +64,18 @@ function parseCheck(check, i, all) {
 	// an empty list would skip the check for every change
 	if (check.paths !== undefined && (!isTextList(check.paths) || check.paths.length === 0))
 		fail(`${at}.paths must be a non-empty list of globs; leave it out to run the check always`)
-	return parsed
+	return check.evidence === undefined ? parsed : { ...parsed, evidence: parseEvidence(check, at) }
+}
+
+/** the runner is started by the check itself: behind a script it could not be asked for a report */
+function parseEvidence({ cmd, evidence }, at) {
+	if (!isObject(evidence)) fail(`${at}.evidence must be an object, for example { "runner": "node-test" }`)
+	onlyKeys(evidence, ['runner', 'cases'], `${at}.evidence: `)
+	if (evidence.runner !== 'node-test') fail(`${at}.evidence.runner must be "node-test", no other runner is known`)
+	if (!/^node(\.exe)?$/.test(basename(cmd[0])) || !cmd.includes('--test')) fail(`${at}.evidence needs a cmd that is node --test itself, not a script that calls it`)
+	const { runner, cases = [] } = evidence
+	if (!isTextList(cases)) fail(`${at}.evidence.cases must be a list of names of tests`)
+	return { runner, cases }
 }
 
 function checkRule(rule, at) {
