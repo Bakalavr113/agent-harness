@@ -57,9 +57,9 @@ test('a check for other files is skipped, and runs when one of its files changed
 	assert.equal((await run(ui, 5000, ['README.md', 'src/a.ts'])).results[0].status, 'fail')
 })
 
-test('a missing program is red', async () => {
+test('a missing program is not green, and it is told from a check that failed', async () => {
 	const r = await run([{ name: 'gone', cmd: ['no-such-program-here'], timeoutSec: 5 }])
-	assert.deepEqual([r.ok, r.results[0].status], [false, 'fail'])
+	assert.deepEqual([r.ok, r.results[0].status, r.results[0].reason], [false, 'unfinished', 'CHECK_NOT_STARTED'])
 	assert.match(r.results[0].out, /no-such-program-here/)
 })
 

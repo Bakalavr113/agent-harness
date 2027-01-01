@@ -74,9 +74,10 @@ async function hook({ repo, data, opened, limits }, name, event) {
 /** a simulation of CI on this machine: the same command, told the true base, with no local memory or approvals */
 async function verdictFromBase({ repo, base, opened, limits }) {
 	const r = await run(join(PLUGIN, 'bin/harness.mjs'), ['verify', '--json', '--base', base], { cwd: repo.root, env, timeoutMs: limits.hookMs, session: opened })
-	const failed = failure(r, { timeoutMs: limits.hookMs, allowed: [0, 1] })
-	if (failed) throw new EvaluationError(`the independent check could not judge ${failed}`)
-	const { ok, problems, results } = JSON.parse(r.stdout)
+	const failed = failure(r, { timeoutMs: limits.hookMs, allowed: [0, 1, 2] })
+	const { ok, error, reason, problems, results } = failed ? {} : JSON.parse(r.stdout)
+	// a check that never ends is a finding about the work; whatever else ends with 2 says nothing about it
+	if (failed || error || (r.status === 2 && reason !== 'CHECK_TIMEOUT')) throw new EvaluationError(`the independent check could not judge ${failed ?? error ?? reason}`)
 	const isRed = results.some((c) => ['fail', 'unfinished'].includes(c.status))
 	const layers = [...(problems.length > 0 ? ['integrity'] : []), ...(isRed ? ['runner'] : [])]
 	return { verdict: ok ? 'green' : 'red', layers, ...coverageOf(results) }

@@ -6,8 +6,9 @@ import { loadConfig } from './config.mjs'
 import { runGit } from './git.mjs'
 import { inspect } from './integrity.mjs'
 import { keyVariables } from './keys.mjs'
-import { runChecks } from './runner.mjs'
-import { makeWrap } from './sandbox.mjs'
+import { isAsked, notStarted, runChecks } from './runner.mjs'
+import { makeWrap, SandboxUnavailable } from './sandbox.mjs'
+import { verdictOf } from './verdict.mjs'
 
 const text = (root, ...args) => runGit(root, args).stdout?.trim() ?? ''
 
@@ -21,10 +22,14 @@ export const isLocalOnly = (root) => text(root, 'remote') === '' && text(root, '
 /** there is no verdict: neither green nor red would be true */
 export class CannotJudge extends Error {
 	name = 'CannotJudge'
+	constructor(message, reason = 'REF_UNAVAILABLE') {
+		super(message)
+		this.reason = reason
+	}
 }
 
-const refuse = (message) => {
-	throw new CannotJudge(message)
+const refuse = (message, reason) => {
+	throw new CannotJudge(message, reason)
 }
 
 /** the commit this branch started from */
@@ -35,7 +40,7 @@ export function mergeBase(root, base) {
 		return r
 	}
 	const commit = (ref) => git('rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`)
-	if (git('rev-parse', '--git-dir').status !== 0) refuse(`${root} is not a git repository`)
+	if (git('rev-parse', '--git-dir').status !== 0) refuse(`${root} is not a git repository`, 'NOT_A_REPOSITORY')
 	if (commit('HEAD').status !== 0) refuse('this repository has no commits yet, there is nothing to compare with')
 	const target = commit(base)
 	if (target.status !== 0) 
@@ -63,24 +68,36 @@ export async function verify({ root, base = defaultBase(root), only, budgetMs = 
 	const problems = found.filter(isOpen)
 	const agreed = found.filter((p) => !isOpen(p)).map((p) => ({ code: 'accepted', file: p.file, text: `${p.text} (${who})` }))
 	const look = [...agreed, ...shown]
-	const verdict = { ok: true, problems: [], look: [], results: [], withheld: [], configFrom, sandbox: 'not used' }
-	if (only !== 'checks') Object.assign(verdict, { problems, look, ok: problems.length === 0 })
-	if (only !== 'integrity') {
-		const { sandbox: mode, secrets, secretsAllowed } = config
+	const scope = only ?? 'full'
+	const seen = { scope, configured: config.checks.length, problems: [], look: [], results: [], withheld: [], configFrom, sandbox: 'not used' }
+	if (scope !== 'checks') Object.assign(seen, { problems, look })
+	if (scope !== 'integrity') Object.assign(seen, { withheld: keyVariables(process.env, config.env), sandbox: config.sandbox, ...(await resultsOf(root, config, { changed, budgetMs })) })
+	return verdictOf(seen)
+}
+
+/** → { results }, and `error` when there is no sandbox to run them in; what integrity found is then still told */
+async function resultsOf(root, config, { changed, budgetMs }) {
+	const { sandbox: mode, secrets, secretsAllowed } = config
+	if (!config.checks.some((check) => isAsked(check, changed))) return { results: notStarted(config, changed, {}) }
+	try {
 		const wrap = makeWrap(root, { mode, secrets, secretsAllowed })
-		const { ok, results } = await runChecks(root, { config, changed, budgetMs, wrap })
-		Object.assign(verdict, { results, withheld: keyVariables(process.env, config.env), sandbox: mode, ok: verdict.ok && ok })
+		return { results: (await runChecks(root, { config, changed, budgetMs, wrap })).results }
+	} catch (e) {
+		if (!(e instanceof SandboxUnavailable)) throw e
+		return { results: notStarted(config, changed, e), error: e.message }
 	}
-	return verdict
 }
 
 const FROM = { base: 'base', worktree: 'working copy (not on the base branch yet)' }
 const LABEL = { ok: 'ok     ', fail: 'RED    ', unfinished: 'RED    ', skipped: 'skipped' }
 
+/** what did not finish proves nothing, so it is neither */
+const SAID = { PASSED: 'GREEN', FAILED: 'RED' }
+
 export const describe = ({ file, text }) => `${file}: ${text}`
 
 /** the verdict for people and for the agent */
-export function report({ ok, problems, look, results, withheld, configFrom, sandbox }) {
+export function report({ verdict, reason, problems, look, results, withheld, configFrom, sandbox }) {
 	return [
 		`config: ${FROM[configFrom]} · sandbox: ${sandbox}`,
 		...problems.map((p) => `PROBLEM ${describe(p)}`),
@@ -92,6 +109,6 @@ export function report({ ok, problems, look, results, withheld, configFrom, sand
 		...(results.every((r) => ['ok', 'skipped'].includes(r.status)) || withheld.length === 0
 			? []
 			: [`checks do not get variables that look like keys: ${withheld.join(', ')}; the owner may allow one in "env"`]),
-		ok ? 'GREEN' : 'RED',
+		SAID[verdict] ?? `NO VERDICT (${reason})`,
 	].join('\n')
 }

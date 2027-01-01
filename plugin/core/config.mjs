@@ -15,6 +15,9 @@ export class ConfigError extends Error {
 	name = 'ConfigError'
 	/** true when the project has no config at all, so it never asked for the harness */
 	missing = false
+	get reason() {
+		return this.missing ? 'CONFIG_MISSING' : 'CONFIG_INVALID'
+	}
 }
 
 const fail = (message) => {

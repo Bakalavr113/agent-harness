@@ -19,6 +19,7 @@ const NOT_SEARCHED = ['.git', 'node_modules']
 
 export class SandboxUnavailable extends Error {
 	name = 'SandboxUnavailable'
+	reason = 'SANDBOX_UNAVAILABLE'
 }
 
 const runs = (cmd, ...args) => spawnSync(cmd, args, { stdio: 'ignore' }).status === 0

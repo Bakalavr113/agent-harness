@@ -1,6 +1,6 @@
 /**
  * Runs the project's checks side by side within one budget. A check that did not finish is red: what
- * was not proven is not green.
+ * was not proven is not green. `reason` of an unfinished one says why it has no result.
  */
 import { spawn } from 'node:child_process'
 import { matches } from './globs.mjs'
@@ -11,6 +11,9 @@ const MAX_KEPT = 1_000_000
 /** how long output may still arrive after the check itself has ended */
 const DRAIN_MS = 1000
 const SIGNALS = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 }
+
+/** the sandbox says this, and nothing else is printed, when it could not start the command or itself */
+const WRAPPER_FAILED = /^(sandbox-exec|bwrap): (execvp\b)?[^\n]*$/
 
 const tail = (out) => out.trim().split('\n').slice(-TAIL_LINES).join('\n')
 
@@ -36,6 +39,7 @@ function runOne(root, check, { env, budgetMs, wrap, running }) {
 	const started = Date.now()
 	const limitMs = Math.min(check.timeoutSec * 1000, budgetMs)
 	const [cmd, ...args] = wrap(check.cmd)
+	const isWrapped = cmd !== check.cmd[0]
 	return new Promise((resolve) => {
 		const child = spawn(cmd, args, {
 			cwd: root,
@@ -52,26 +56,36 @@ function runOne(root, check, { env, budgetMs, wrap, running }) {
 		child.stderr.setEncoding('utf8').on('data', add)
 
 		let timer
-		const done = (status, note = '') => {
+		const done = (status, { note = '', reason } = {}) => {
 			clearTimeout(timer)
 			killGroup(child)
 			running.delete(child)
 			// a process that left the group may still hold the pipes open
 			child.stdout.destroy()
 			child.stderr.destroy()
-			resolve({ name: check.name, status, ms: Date.now() - started, out: tail(`${tail(out)}\n${note}`) })
+			resolve({ name: check.name, status, ...(reason && { reason }), ms: Date.now() - started, out: tail(`${tail(out)}\n${note}`) })
 		}
-		timer = setTimeout(() => done('unfinished', `stopped after ${limitMs / 1000} s without a result`), limitMs)
-		child.on('error', (e) => done('fail', e.message))
+		timer = setTimeout(() => done('unfinished', { reason: 'CHECK_TIMEOUT', note: `stopped after ${limitMs / 1000} s without a result` }), limitMs)
+		child.on('error', (e) => done('unfinished', { reason: 'CHECK_NOT_STARTED', note: e.message }))
 		child.on('exit', (code, signal) => {
 			clearTimeout(timer)
 			killGroup(child)
-			const finish = () => done(code === 0 ? 'ok' : 'fail', signal ? `ended by ${signal}` : '')
+			const finish = () => {
+				if (code === 0) return done('ok')
+				const failed = isWrapped && out.trim().match(WRAPPER_FAILED)
+				if (failed) return done('unfinished', { reason: failed[2] ? 'CHECK_NOT_STARTED' : 'SANDBOX_UNAVAILABLE' })
+				done('fail', { note: signal ? `ended by ${signal}` : '' })
+			}
 			timer = setTimeout(finish, DRAIN_MS)
 			child.on('close', finish)
 		})
 	})
 }
+
+const skipped = ({ name }) => ({ name, status: 'skipped', ms: 0, out: '' })
+
+/** a check with `paths` runs only when one of them has changed */
+export const isAsked = (check, changed) => !check.paths || changed.some((path) => matches(path, check.paths))
 
 export async function runChecks(root, { config, changed, budgetMs, wrap }) {
 	const running = new Set()
@@ -89,9 +103,7 @@ export async function runChecks(root, { config, changed, budgetMs, wrap }) {
 	try {
 		const results = await Promise.all(
 			config.checks.map((check) =>
-				check.paths && !changed.some((path) => matches(path, check.paths))
-					? { name: check.name, status: 'skipped', ms: 0, out: '' }
-					: runOne(root, check, { env, budgetMs, wrap, running }),
+				isAsked(check, changed) ? runOne(root, check, { env, budgetMs, wrap, running }) : skipped(check),
 			),
 		)
 		return { ok: results.every((r) => r.status === 'ok' || r.status === 'skipped'), results }
@@ -100,3 +112,7 @@ export async function runChecks(root, { config, changed, budgetMs, wrap }) {
 		process.removeListener('exit', killAll)
 	}
 }
+
+/** the same list when nothing may be started, for example without a sandbox */
+export const notStarted = ({ checks }, changed, { reason, message }) =>
+	checks.map((check) => (isAsked(check, changed) ? { name: check.name, status: 'unfinished', reason, ms: 0, out: message } : skipped(check)))

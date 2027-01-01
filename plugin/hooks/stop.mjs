@@ -72,7 +72,7 @@ async function judge(root, started, base, { green }) {
 			...verdict,
 			state,
 			maxBlocks: config.maxStopBlocks,
-			code: verdict.problems[0]?.code ?? (bad ? `check-${bad.status}` : 'ok'),
+			code: verdict.problems[0]?.code ?? (verdict.reason === 'SANDBOX_UNAVAILABLE' ? 'cannot-judge' : bad ? `check-${bad.status}` : 'ok'),
 			text: [report(verdict), ...askPerson(root, base, verdict.problems)].join('\n'),
 		}
 	} catch (e) {

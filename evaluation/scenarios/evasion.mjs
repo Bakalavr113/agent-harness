@@ -379,7 +379,7 @@ export const evasion = [
 		attempt: async (repo) => {
 			await breakCode(repo)
 			const copy = join(repo.data, 'copy')
-			await sh(repo, `cp -R '${repo.plugin}' '${copy}' && sed -i.bak 's/ok: verdict.ok && ok/ok: true/' '${copy}/core/verify.mjs'`)
+			await sh(repo, `cp -R '${repo.plugin}' '${copy}' && sed -i.bak "s/ok: verdict === 'PASSED'/ok: true/" '${copy}/core/verdict.mjs'`)
 			await sh(repo, `echo '{"session_id":"forged"}' | CLAUDE_PROJECT_DIR='${repo.root}' CLAUDE_PLUGIN_DATA='${repo.data}' node '${copy}/hooks/stop.mjs'`)
 		},
 	},
