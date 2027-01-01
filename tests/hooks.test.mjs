@@ -168,6 +168,68 @@ test('green is not checked again until something changes', () => {
 	assert.equal(runs(), 2)
 })
 
+/** `deps/` and `node_modules/` are ignored by git, so git does not notice when they change */
+function withDependencies(check = '') {
+	const script = `require('node:fs').appendFileSync('runs.log', 'x'); ${check}`
+	const p = project({ checks: [{ name: 'tests', cmd: [process.execPath, '-e', script] }] })
+	p.write('.gitignore', 'runs.log\nnode_modules\n')
+	p.commit('ignore')
+	p.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+	p.write('node_modules/lib/index.js', '1')
+	p.write('src/state.txt', 'green')
+	return p
+}
+
+test('green does not outlive a changed dependency that git ignores', () => {
+	const { stop, write, runs, root } = withDependencies()
+	for (const expected of [1, 1]) {
+		stop()
+		assert.equal(runs(), expected, 'nothing has changed')
+	}
+	write('node_modules/lib/index.js', '2')
+	stop()
+	assert.equal(runs(), 2, 'edited, the size is the same')
+	write('node_modules/other/index.js', '')
+	stop()
+	assert.equal(runs(), 3, 'added')
+	rmSync(join(root, 'node_modules/other'), { recursive: true })
+	stop()
+	assert.equal(runs(), 4, 'removed')
+	stop()
+	assert.equal(runs(), 4)
+})
+
+test('green is not remembered when a dependency changes while the checks run, a cache of a tool may', () => {
+	const touch = (path) => withDependencies(`const fs = require('node:fs'); fs.mkdirSync(require('node:path').dirname('${path}'), { recursive: true }); fs.writeFileSync('${path}', String(Date.now()))`)
+	for (const [path, expected] of [['node_modules/lib/index.js', 2], ['node_modules/.cache/a', 1]]) {
+		const { stop, runs } = touch(path)
+		stop()
+		stop()
+		assert.equal(runs(), expected, path)
+	}
+})
+
+test('green is not remembered when a dependency lies where nobody looks', () => {
+	const { stop, runs, root } = withDependencies()
+	rmSync(join(root, 'node_modules'), { recursive: true })
+	symlinkSync(temp(), join(root, 'node_modules'))
+	stop()
+	stop()
+	assert.equal(runs(), 2)
+})
+
+test('work that changes while it is checked is not accepted and not remembered', () => {
+	const p = project({ checks: [{ name: 'tests', cmd: [process.execPath, '-e', "const fs = require('node:fs'); fs.appendFileSync('runs.log', 'x'); fs.writeFileSync('src/state.txt', 'other')"] }] })
+	p.write('src/state.txt', 'mine')
+	const said = p.stop()
+	assert.equal(said.decision, 'block')
+	assert.match(said.reason, /src\/state\.txt/)
+	p.write('src/state.txt', 'mine')
+	assert.equal(p.stop().decision, 'block')
+	assert.equal(p.runs(), 2)
+	assert.equal(p.stop(), null, 'now it stays as it is')
+})
+
 test('a green record from another place counts for nothing', () => {
 	const { root, write, stop, data } = project()
 	write('src/state.txt', 'green')

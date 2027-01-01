@@ -115,7 +115,7 @@ function git(root, ...args) {
 }
 
 /** the file as it is at `ref`, or null when that commit does not have it */
-function readAt(root, ref) {
+function textAt(root, ref) {
 	const commit = git(root, 'rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`)
 	if (commit.status !== 0) fail(`cannot find the base "${ref}" in this repository`)
 	const sha = commit.stdout.trim()
@@ -127,13 +127,19 @@ function readAt(root, ref) {
 	return shown.stdout
 }
 
+/** the rules as they are at `ref`, or null when that commit does not have them */
+export function configAt(root, ref) {
+	const text = textAt(root, ref)
+	return text === null ? null : parseConfig(text)
+}
+
 /**
  * The rules at `ref` win over the working copy, so a branch cannot loosen the rules it is judged by.
  * The working copy counts only while the base has no file at all.
  */
 export function loadConfig(root, ref) {
-	const onBase = ref === undefined ? null : readAt(root, ref)
-	if (onBase !== null) return { config: parseConfig(onBase), from: 'base' }
+	const onBase = ref === undefined ? null : configAt(root, ref)
+	if (onBase !== null) return { config: onBase, from: 'base' }
 	const path = join(root, CONFIG_FILE)
 	if (!existsSync(path)) throw Object.assign(new ConfigError(`${CONFIG_FILE}: not found`), { missing: true })
 	return { config: parseConfig(readFileSync(path, 'utf8')), from: 'worktree' }

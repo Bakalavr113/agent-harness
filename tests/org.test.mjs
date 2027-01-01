@@ -48,6 +48,23 @@ test('gate.yml: the integrity job runs nothing of the pull request', () => {
 	assert.doesNotMatch(job, /SETUP|inputs\.setup|npm (ci|install|run)/)
 })
 
+test('gate.yml: both jobs compare with one commit and take the rules from it, and it is fixed before anything else', () => {
+	const gate = read('.github/workflows/gate.yml')
+	const jobs = ['integrity', 'checks'].map((name) => gate.slice(gate.indexOf(`\n  ${name}:\n`)).split(/\n {2}\w+:\n/)[1])
+	const steps = jobs.map((job) => job.match(/- name: Remember the base[^]*?(?=\n {6}(- |#))/)?.[0])
+	assert.ok(steps[0])
+	assert.equal(steps[0], steps[1])
+	assert.match(steps[0], /merge-base HEAD "origin\/\$BASE_REF"/)
+	for (const job of jobs) {
+		assert.match(job, /BASE_SHA: \$\{\{ steps\.base\.outputs\.sha \}\}/)
+		assert.match(job, /verify --only \w+ --base "\$BASE_SHA" --policy-ref "\$BASE_SHA"/)
+		assert.ok(job.indexOf('Remember the base') < job.search(/SETUP|harness\.mjs/))
+		// a job that is skipped counts as passed for a required check
+		assert.doesNotMatch(job, /needs:/)
+	}
+	assert.ok(jobs[0].includes('--approved=') && !jobs[1].includes('approved'), 'a yes of a person belongs to integrity, not to the checks')
+})
+
 test('the devcontainer brings what the harness needs', () => {
 	const docker = read('org/devcontainer/Dockerfile')
 	assert.match(docker, /bubblewrap/)

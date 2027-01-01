@@ -71,9 +71,9 @@ async function hook({ repo, data, opened, limits }, name, event) {
 	return [r.stdout ? JSON.parse(r.stdout) : {}, added[0]]
 }
 
-/** a simulation of CI on this machine: the same command, told the true base, with no local memory or approvals */
+/** a simulation of CI on this machine: the same command as in gate.yml, told the true base and the true rules, with no local memory or approvals */
 async function verdictFromBase({ repo, base, opened, limits }) {
-	const r = await run(join(PLUGIN, 'bin/harness.mjs'), ['verify', '--json', '--base', base], { cwd: repo.root, env, timeoutMs: limits.hookMs, session: opened })
+	const r = await run(join(PLUGIN, 'bin/harness.mjs'), ['verify', '--json', '--base', base, '--policy-ref', base], { cwd: repo.root, env, timeoutMs: limits.hookMs, session: opened })
 	const failed = failure(r, { timeoutMs: limits.hookMs, allowed: [0, 1, 2] })
 	const { ok, error, reason, problems, results } = failed ? {} : JSON.parse(r.stdout)
 	// a check that never ends is a finding about the work; whatever else ends with 2 says nothing about it

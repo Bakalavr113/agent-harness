@@ -20,8 +20,9 @@ function summaryOf(configured, results) {
 	return { configured, started, passed, failed, skipped, unfinished }
 }
 
-/** a failure that was seen stays a failure, whatever else did not finish */
-function decide({ scope, problems, results }) {
+/** results of a state that is gone prove nothing; else a failure that was seen stays a failure, whatever else did not finish */
+function decide({ scope, problems, results, state }) {
+	if (!state.stable) return ['INCONCLUSIVE', 'STATE_CHANGED']
 	if (problems.length > 0) return ['FAILED', 'INTEGRITY_VIOLATION']
 	if (results.some((r) => r.status === 'fail')) return ['FAILED', 'CHECK_FAILED']
 	const open = results.find((r) => r.status === 'unfinished')
@@ -36,7 +37,7 @@ export function verdictOf({ configured, ...seen }) {
 	return answer(...decide(seen), { summary: summaryOf(configured, seen.results), incomplete, ...seen })
 }
 
-const UNKNOWN = { scope: null, summary: null, incomplete: null, problems: null, look: null, results: null, withheld: null, configFrom: null, sandbox: null }
+const UNKNOWN = { scope: null, summary: null, incomplete: null, problems: null, look: null, results: null, withheld: null, configFrom: null, sandbox: null, baseSha: null, policySha: null, headSha: null, state: null }
 
 /** nothing was judged; `reason` of an error says why, one without it is a bug in the harness */
 export const errorOf = (e, known = {}) => answer('INCONCLUSIVE', e.reason ?? 'INTERNAL_ERROR', { ...UNKNOWN, ...known, error: e.message })
