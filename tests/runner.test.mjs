@@ -65,8 +65,12 @@ test('a missing program is not green, and it is told from a check that failed', 
 
 test('a program that the system refuses to start does not take the other results with it', async () => {
 	writeFileSync(join(root, 'garbage'), '\u0000\u0001', { mode: 0o755 })
-	const r = await run([node('bad', 'process.exit(1)'), { name: 'garbage', cmd: ['./garbage'], timeoutSec: 5 }])
-	assert.deepEqual(r.results.map((x) => [x.status, x.reason]), [['fail', undefined], ['unfinished', 'CHECK_NOT_STARTED']])
+	const bad = node('bad', 'process.exit(1)')
+	const not = (name, cmd) => ({ name, cmd: [cmd], timeoutSec: 5 })
+	const r = await run([bad, not('nul', 'a\0b'), not('garbage', './garbage')])
+	// Linux gives a file that is no program to the shell, so there it did run
+	const garbage = process.platform === 'linux' ? ['fail', undefined] : ['unfinished', 'CHECK_NOT_STARTED']
+	assert.deepEqual(r.results.map((x) => [x.status, x.reason]), [['fail', undefined], ['unfinished', 'CHECK_NOT_STARTED'], garbage])
 })
 
 test('a check that prints the name of the sandbox is still a red check', async () => {
