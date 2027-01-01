@@ -169,16 +169,16 @@ Both jobs of the [gate](../.github/workflows/gate.yml) give one commit as `--bas
 `headSha` does not describe uncommitted work. `state.before` also covers the index, every file that differs from the base with its mode, files git does not know yet, and the rules. It is taken before the checks and after them.
 
 - A difference gives `STATE_CHANGED`, and `state.changed` names it. A check that edits files of the project, such as a formatter that writes, does this too.
-- A new file that git does not know, for example a report, is listed in `state.appeared` and does not spoil the verdict, unless it is a test, a frozen file or a rule. Put such output into `.gitignore`.
+- What a check writes does not spoil the verdict when git does not know the file and its name says that it is output, such as `coverage/`, `*.log` or `junit.xml`. The same holds for a new file that is no source. Both are listed in `state.appeared`. Any other file, a test, a frozen file and a rule give `STATE_CHANGED`. Put generated files into `.gitignore`.
 - Two equal ends do not prove that nothing changed in between. Files ignored by git, programs of the machine and services are not part of this state.
 
-Stop does not repeat checks for a state that was green. It remembers the files git ignores too, by date and size, so an updated package means another run. It always runs again when these files cannot be accounted for: a package folder linked from outside the project, another repository inside it, or a project in a subfolder of its repository.
+Stop does not repeat checks for a state that was green. It remembers the files git ignores too, also in submodules, by date and size, so an updated package means another run. It does not remember green when an ignored file that is no output changed during the checks. It always runs again when these files cannot be accounted for: a package folder linked from outside the project, another repository inside it, or a project in a subfolder of its repository.
 
 ### Which checks run
 
 A check with `paths` is left out when none of them has changed. When that leaves nothing, the answer is `NO_APPLICABLE_CHECKS` with exit code 2, and the `checks` job of CI is red. If changes of documents only should pass, add one cheap check without `paths`; `--only integrity` needs no checks at all.
 
-`init` writes `paths` only for a folder that stands by itself. A package in a workspace, one that relies on the lock file of the root, and one that links to files next to it are checked after every change.
+`init` writes `paths` only for a folder that stands by itself. A package in a workspace (also of uv), one that relies on the lock file of the root, and one whose dependencies, scripts, settings or imports lead above its folder are checked after every change. An import under another name, such as an alias of a compiler, is not followed.
 
 ### Which tests ran
 
@@ -199,7 +199,8 @@ The harness adds a reporter to the command and reads the events of the runner, n
 - **Exit code 2 in the place of 1** for a check whose program is missing or whose time was up. The missing program now has the status `unfinished` instead of `fail`. Both were and are not green, so a job that requires exit code 0 stays red.
 - **Exit code 2 in the place of 0** when the `paths` of all checks left them out, and when the project changes while it is checked.
 - **Exit code 1 in the place of 2** when there is no sandbox and an integrity rule is broken: the broken rule is now told.
-- **`--base` with a commit of the branch** no longer changes the rules. Add `--policy-ref` with the same commit for the old behavior.
+- **`--base` no longer chooses the rules**, also when it names another branch of the remote. A project whose `release` branch has rules of its own needs `--base origin/release --policy-ref origin/release` for a local run. The gate does this by itself: it takes the rules of the branch the pull request goes to.
+- **Exit code 2 in the place of 0** for `--base main` or `--base HEAD~1` when there is a remote, but neither `origin/HEAD` nor `origin/main` is here, as in a clone of one branch. Fetch the main branch or add `--policy-ref`.
 - **Configs that `init` wrote before** keep their `paths`, `init` never changes a file. In a workspace, delete `paths` from the checks of packages that use shared code or the lock file of the root.
 - **`evidence` in the config** is an unknown key for 0.1, so update the harness everywhere first, also the commit in the required workflow. `--policy-ref` in the gate needs the harness of the same commit.
 - **Stop** runs the checks once more after a commit, because the commit is part of the state.

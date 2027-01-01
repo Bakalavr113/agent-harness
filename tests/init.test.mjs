@@ -70,6 +70,13 @@ describe('what a project gets', () => {
 			['the lock file of the root', { 'package-lock.json': '{}', 'web/package.json': web }, { 'web tests': undefined }],
 			['its own lock file', { 'package-lock.json': '{}', 'web/package.json': web, 'web/yarn.lock': '' }, { 'web tests': ['web/**'] }],
 			['a package linked from next to it', { 'web/package.json': pkg({ test: 'x' }, { dependencies: { shared: 'file:../shared' } }), 'shared/a.js': '' }, { 'web tests': undefined }],
+			['a package linked without a word', { 'web/package.json': pkg({ test: 'x' }, { dependencies: { shared: '../shared' } }) }, { 'web tests': undefined }],
+			['a script that reads settings above it', { 'web/package.json': pkg({ test: 'vitest run --config ../vitest.config.ts' }) }, { 'web tests': undefined }],
+			['an import from next to it', { 'web/package.json': web, 'web/src/a.ts': "import { b } from '../../shared/b'\n" }, { 'web tests': undefined }],
+			['an import that stays inside', { 'web/package.json': web, 'web/src/a.ts': "import { b } from '../b'\n" }, { 'web tests': ['web/**'] }],
+			['a workspace of uv', { 'pyproject.toml': '[tool.uv.workspace]\nmembers = ["api"]\n', 'api/pyproject.toml': '[tool.pytest.ini_options]\n' }, { 'api tests': undefined }],
+			['the lock file of the root, in Python', { 'uv.lock': '', 'api/pyproject.toml': '[tool.pytest.ini_options]\n' }, { 'api tests': undefined }],
+			['a Python package from next to it', { 'api/requirements.txt': 'pytest\n-e ../shared\n' }, { 'api tests': undefined }],
 			['settings of the compiler above it', { 'web/package.json': web, 'web/tsconfig.json': '{ "extends": "../tsconfig.base.json" }' }, { 'web tests': undefined }],
 		])
 			test(what, () => assert.deepEqual(paths(files), expected))

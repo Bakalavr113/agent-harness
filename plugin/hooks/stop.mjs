@@ -12,7 +12,7 @@ import { CONFIG_FILE, ConfigError } from '../core/config.mjs'
 import { record } from '../core/events.mjs'
 import { ofFolder, ofSession, sha } from '../core/memory.mjs'
 import { SandboxUnavailable } from '../core/sandbox.mjs'
-import { areDependenciesSame, contents, idOf, ignoredFiles, snapshot } from '../core/state.mjs'
+import { areInputsSame, contents, idOf, ignoredFiles, snapshot } from '../core/state.mjs'
 import { projectIn } from '../core/trees.mjs'
 import { CannotJudge, defaultBase, describe, isLocalOnly, judgedBy, report, verify } from '../core/verify.mjs'
 
@@ -68,8 +68,7 @@ async function judge(root, started, base, { green }) {
 		const who = 'accepted by a person on this machine, CI will ask again'
 		const verdict = await verify({ root, base, budgetMs, isAccepted: acceptedHere(root), who })
 		const ignoredNow = verdict.ok ? ignoredFiles(root) : null
-		// a dependency that changed meanwhile was seen by some checks and not by others
-		const isAccounted = ignored && ignoredNow && areDependenciesSame(ignored, ignoredNow)
+		const isAccounted = ignored && ignoredNow && areInputsSame(ignored, ignoredNow)
 		// the agent cannot repair this, and it is no success either: a person is told
 		const isEmpty = verdict.reason === 'NO_APPLICABLE_CHECKS'
 		return {

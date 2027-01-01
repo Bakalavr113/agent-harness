@@ -55,7 +55,7 @@ function readArgs() {
 function approve(root, base, files) {
 	const problems = problemsOf(root, base).filter((p) => p.accept !== undefined)
 	const missing = files.find((f) => !problems.some((p) => p.file === f))
-	if (missing !== undefined) throw new CannotJudge(`${missing} has no deleted or skipped test and no changed script to accept`)
+	if (missing !== undefined) throw new CannotJudge(`${missing} has no deleted or skipped test and no changed script to accept`, 'USAGE')
 	const chosen = problems.filter((p) => files.includes(p.file))
 	accept(root, chosen)
 	console.log(chosen.map((p) => `accepted on this machine: ${describe(p)}`).join('\n'))

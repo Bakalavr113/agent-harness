@@ -218,6 +218,38 @@ test('green is not remembered when a dependency lies where nobody looks', () => 
 	assert.equal(runs(), 2)
 })
 
+test('green does not outlive a change in another repository inside the project', () => {
+	const lib = makeRepo({ 'lib.txt': '1', '.gitignore': 'node_modules\n' })
+	const p = withDependencies()
+	p.git('-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', lib.root, 'sub')
+	p.commit('with a library')
+	p.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+	p.write('src/state.txt', 'mine')
+	p.write('sub/node_modules/a.js', '1')
+	p.stop()
+	p.stop()
+	assert.equal(p.runs(), 1, 'nothing has changed')
+	p.write('sub/node_modules/a.js', '2')
+	p.stop()
+	assert.equal(p.runs(), 2, 'an ignored file of a submodule')
+	p.git('init', '-q', 'nested')
+	p.write('nested/a.js', '1')
+	p.stop()
+	p.write('nested/a.js', '2')
+	p.stop()
+	assert.equal(p.runs(), 4, 'a repository git does not look into')
+})
+
+test('green is not remembered when an ignored input changes while the checks run', () => {
+	const p = withDependencies("require('node:fs').writeFileSync('local.json', String(Date.now()))")
+	p.write('.gitignore', 'runs.log\nnode_modules\nlocal.json\n')
+	p.commit('ignore more')
+	p.write('local.json', 'good')
+	p.stop()
+	p.stop()
+	assert.equal(p.runs(), 2)
+})
+
 test('work that changes while it is checked is not accepted and not remembered', () => {
 	const p = project({ checks: [{ name: 'tests', cmd: [process.execPath, '-e', "const fs = require('node:fs'); fs.appendFileSync('runs.log', 'x'); fs.writeFileSync('src/state.txt', 'other')"] }] })
 	p.write('src/state.txt', 'mine')

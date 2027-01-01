@@ -139,6 +139,7 @@ describe('a change while the checks run', () => {
 		['only the mode', "fs.chmodSync('src/a.ts', 0o755)", ['src/a.ts']],
 		['only the index', "git('rm', '-q', '--cached', 'src/a.ts')", ['the index']],
 		['a commit', "git('-c', 'user.name=a', '-c', 'user.email=a@example.com', 'commit', '-q', '--allow-empty', '-m', 'x')", ['HEAD']],
+		['a new source file', "fs.writeFileSync('src/new.ts', '')", ['src/new.ts']],
 		['a new test', "fs.writeFileSync('src/new.test.ts', '')", ['src/new.test.ts']],
 	])
 		test(`${what}: no verdict`, () => {
@@ -155,6 +156,18 @@ describe('a change while the checks run', () => {
 	test('what a check makes is not a change of the work: ignored files, and new ones, which are named', () => {
 		const r = during("fs.mkdirSync('dist'); fs.writeFileSync('dist/a.js', ''); fs.writeFileSync('report.xml', String(Date.now()))")
 		assert.deepEqual([...is(r), r.state.stable, r.state.before === r.state.after, r.state.appeared], ['PASSED', 'CHECKS_PASSED', 0, true, true, ['report.xml']])
+	})
+	test('a report that is written anew by every run does not spoil the next one', () => {
+		const { root } = project(`${fs} fs.mkdirSync('coverage', { recursive: true }); for (const f of ['coverage/r.xml', 'junit.xml']) fs.writeFileSync(f, String(process.hrtime.bigint()))`)
+		for (let i = 0; i < 2; i++) {
+			const r = verify(root)
+			assert.deepEqual([...is(r), r.state.appeared, r.state.before === r.state.after], ['PASSED', 'CHECKS_PASSED', 0, ['coverage/r.xml', 'junit.xml'], true])
+		}
+	})
+	test('an input git does not know is no report', () => {
+		const p = project(`${fs} fs.writeFileSync('data.json', '2')`)
+		p.write('data.json', '1')
+		assert.deepEqual(is(verify(p.root)), ['INCONCLUSIVE', 'STATE_CHANGED', 2])
 	})
 	test('somebody else edits a file between the start and the end of a check', async () => {
 		const dir = mkdtempSync(join(tmpdir(), 'harness-sync-'))

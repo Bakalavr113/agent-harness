@@ -14,7 +14,7 @@ const DRAIN_MS = 1000
 const SIGNALS = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 }
 
 /** the sandbox says this, and nothing else is printed, when it could not start the command or itself */
-const WRAPPER_FAILED = /^(sandbox-exec|bwrap): (execvp\b)?[^\n]*$/
+const WRAPPER_FAILED = /^(?:sandbox-exec: (?:(execvp)\(\)|sandbox_\w+:)|bwrap: (?:(execvp) )?)[^\n]*$/
 
 const tail = (out) => out.trim().split('\n').slice(-TAIL_LINES).join('\n')
 
@@ -43,12 +43,14 @@ function runOne(root, check, { env, budgetMs, wrap, running }) {
 	const [cmd, ...args] = wrap(report?.cmd ?? check.cmd)
 	const isWrapped = cmd !== check.cmd[0]
 	return new Promise((resolve) => {
-		const child = spawn(cmd, args, {
-			cwd: root,
-			detached: true,
-			stdio: ['ignore', 'pipe', 'pipe'],
-			env,
-		})
+		let child
+		try {
+			child = spawn(cmd, args, { cwd: root, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env })
+		} catch (e) {
+			// some refusals of the system are thrown, for example for a file that is no program
+			report?.close()
+			return resolve({ name: check.name, status: 'unfinished', reason: 'CHECK_NOT_STARTED', ms: 0, out: e.message })
+		}
 		running.add(child)
 		let out = ''
 		const add = (chunk) => {
@@ -78,7 +80,7 @@ function runOne(root, check, { env, budgetMs, wrap, running }) {
 				if (code === 0 && evidence?.tests.failed > 0) return done('fail', { note: 'the exit code is 0, but the report has tests that failed', evidence })
 				if (code === 0) return problem ? done('unfinished', { reason: 'EVIDENCE_MISSING', note: problem, evidence }) : done('ok', { evidence })
 				const failed = isWrapped && out.trim().match(WRAPPER_FAILED)
-				if (failed) return done('unfinished', { reason: failed[2] ? 'CHECK_NOT_STARTED' : 'SANDBOX_UNAVAILABLE' })
+				if (failed) return done('unfinished', { reason: failed[1] || failed[2] ? 'CHECK_NOT_STARTED' : 'SANDBOX_UNAVAILABLE' })
 				done('fail', { note: signal ? `ended by ${signal}` : '', evidence })
 			}
 			timer = setTimeout(finish, DRAIN_MS)

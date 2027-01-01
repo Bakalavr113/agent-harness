@@ -3,7 +3,7 @@
  * the rules followed the project by themselves, a branch could drop a check by dropping its script.
  * Only what is seen is written; what is not understood is told, never guessed.
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { DEFAULT_TESTS } from './config.mjs'
 import { runGit } from './git.mjs'
@@ -31,6 +31,10 @@ const MANAGERS = [
 ]
 
 const LOCKS = ['package-lock.json', 'npm-shrinkwrap.json', ...MANAGERS.map(([lock]) => lock).filter(Boolean)]
+const PYTHON_LOCKS = ['uv.lock', 'poetry.lock', 'pdm.lock', 'Pipfile.lock']
+const CODE = /\.([cm]?[jt]sx?|json|vue|svelte|astro|css|scss)$/
+const MAX_BYTES = 1_000_000
+const WIDE = '; it may use files outside its folder, so it is checked after every change'
 
 const why = (script) => {
 	if (/no test specified/.test(script)) return 'only says that there are no tests'
@@ -59,6 +63,26 @@ export function detect(root) {
 	const say = (dir, text) => unsure.push(dir === '.' ? text : `${dir}: ${text}`)
 	const isPlain = (dir) => PLAIN.test(dir) || (say(dir, 'the name of this folder has signs that commands and patterns read in another way, so it is left out'), false)
 
+	const isWorkspaceFile = { 'pnpm-workspace.yaml': /./s, 'lerna.json': /./s, 'nx.json': /./s, 'package.json': /"workspaces"\s*:/, 'pyproject.toml': /^\s*\[tool\.uv\.workspace\]/m }
+	const workspaces = foldersWith(/(^|\/)(package\.json|pnpm-workspace\.yaml|lerna\.json|nx\.json|pyproject\.toml)$/).filter((dir) =>
+		Object.entries(isWorkspaceFile).some(([name, pattern]) => has(dir, name) && pattern.test(read(join(dir, name)))),
+	)
+	/** whether a file names another one above this folder, as an import or in a setting does */
+	const leadsOut = (dir) =>
+		ours.some((f) => {
+			if (!f.startsWith(`${dir}/`) || !CODE.test(f) || statSync(join(root, f)).size > MAX_BYTES) return false
+			return [...read(f).matchAll(/["'](\.\.\/[^"'\n]*)["']/g)].some(([, path]) => relative(dir, join(dirname(f), path)).startsWith('..'))
+		})
+	/**
+	 * A package that may use something outside its folder is not checked by the changes in the folder
+	 * only. `says` is what names its dependencies and commands, `locks` the lock files of its tools.
+	 */
+	const isAlone = (dir, locks, says) =>
+		!workspaces.some((top) => top !== dir && (top === '.' || dir.startsWith(`${top}/`))) &&
+		(locks.some((lock) => has(dir, lock)) || !locks.some((lock) => has('.', lock))) &&
+		!says.some((text) => /^(file|link|portal|workspace):|(^|[\s"'=])\.\.\//m.test(text)) &&
+		!leadsOut(dir)
+
 	function python(dir) {
 		const texts = ours.filter((f) => dirname(f) === dir && /(^|\/)(pyproject\.toml|requirements[\w-]*\.txt|setup\.cfg|tox\.ini|Pipfile|pytest\.ini)$/.test(f))
 		const isPytest = texts.some((f) => f.endsWith('pytest.ini') || /^\s*["']?pytest\b|\[tool\.pytest|\[tool:pytest\]|["']pytest\b/m.test(read(f)))
@@ -71,23 +95,14 @@ export function detect(root) {
 		if (!env) say(dir, 'no virtual environment (.venv or venv) was found, so python3 of this machine is used')
 		const program = env ? relative(dir, env) : 'python3'
 		const run = (...args) => (dir === '.' ? [program, ...args] : ['sh', '-c', `cd '${dir}' && ${[program, ...args].join(' ')}`])
-		add(dir, 'tests', isPytest ? run('-m', 'pytest') : run('manage.py', 'test'))
-		if (isDjango) add(dir, 'migrations', run('manage.py', 'makemigrations', '--check', '--dry-run'))
-		found.push(`${dir === '.' ? 'root' : dir}: ${[isDjango && 'Django', isPytest && 'pytest'].filter(Boolean).join(', ')}`)
+		const reach = { isAlone: isAlone(dir, PYTHON_LOCKS, texts.map(read)) }
+		add(dir, 'tests', isPytest ? run('-m', 'pytest') : run('manage.py', 'test'), reach)
+		if (isDjango) add(dir, 'migrations', run('manage.py', 'makemigrations', '--check', '--dry-run'), reach)
+		found.push(`${dir === '.' ? 'root' : dir}: ${[isDjango && 'Django', isPytest && 'pytest'].filter(Boolean).join(', ')}${dir === '.' || reach.isAlone ? '' : WIDE}`)
 		const inside = dir === '.' ? '' : `${dir}/`
 		if (isDjango && ours.some((f) => f.startsWith(inside) && /(^|\/)migrations\/0[^/]*\.py$/.test(f))) frozen.push(`${inside}**/migrations/0*.py`)
 		return true
 	}
-
-	const workspaces = foldersWith(/(^|\/)(package\.json|pnpm-workspace\.yaml|lerna\.json|nx\.json)$/).filter(
-		(dir) => ['pnpm-workspace.yaml', 'lerna.json', 'nx.json'].some((name) => has(dir, name)) || (has(dir, 'package.json') && /"workspaces"\s*:/.test(read(join(dir, 'package.json')))),
-	)
-	/** a package that may use something outside its folder is not checked by the changes in the folder only */
-	const isAlone = (dir, uses) =>
-		!workspaces.some((top) => top !== dir && (top === '.' || dir.startsWith(`${top}/`))) &&
-		(LOCKS.some((lock) => has(dir, lock)) || !LOCKS.some((lock) => has('.', lock))) &&
-		!Object.values(uses).some((version) => /^(file|link|portal|workspace):/.test(version)) &&
-		!(has(dir, 'tsconfig.json') && /"\.\.\//.test(read(join(dir, 'tsconfig.json'))))
 
 	/** → whether it gave at least one check */
 	function node(dir) {
@@ -102,7 +117,7 @@ export function detect(root) {
 		const uses = { ...dependencies, ...devDependencies }
 		const [, manager, inFolder] = MANAGERS.find(([lock]) => lock === '' || has(dir, lock) || has('.', lock))
 		const before = checks.length
-		const reach = { isAlone: isAlone(dir, uses) }
+		const reach = { isAlone: isAlone(dir, LOCKS, [...Object.values(uses), ...Object.values(scripts)].map(String)) }
 		for (const [kind, names] of Object.entries(SCRIPTS)) {
 			const there = names.filter((name) => typeof scripts[name] === 'string')
 			const good = there.find((name) => why(scripts[name]) === null)
@@ -119,7 +134,7 @@ export function detect(root) {
 		if (isAsked && !mine.some((c) => c.name.endsWith('tests'))) say(dir, 'no check runs tests here, so broken code can be green')
 		if (mine.length === 0) return false
 		const framework = Object.keys(FRAMEWORKS).find((name) => uses[name])
-		found.push(`${dir === '.' ? 'root' : dir}: ${framework ? FRAMEWORKS[framework] : 'Node.js'}, scripts run by ${manager}${dir === '.' || reach.isAlone ? '' : '; it may use files outside its folder, so it is checked after every change'}`)
+		found.push(`${dir === '.' ? 'root' : dir}: ${framework ? FRAMEWORKS[framework] : 'Node.js'}, scripts run by ${manager}${dir === '.' || reach.isAlone ? '' : WIDE}`)
 		if (Object.keys(uses).length > 0 && !has(dir, 'node_modules') && !has('.', 'node_modules')) say(dir, 'dependencies are not installed yet, so its checks may be red')
 		return true
 	}
