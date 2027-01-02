@@ -1,0 +1,13 @@
+name: harness
+on:
+  pull_request:
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  gate:
+    uses: Bakalavr113/agent-harness/.github/workflows/gate.yml@3c69391bd5f8d968f0082390650410865a0683f7
+    with:
+      harness-repository: Bakalavr113/agent-harness
+      harness-ref: 3c69391bd5f8d968f0082390650410865a0683f7
+      setup: node --version
