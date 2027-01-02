@@ -60,6 +60,39 @@ describe('what a project gets', () => {
 		const found = seen({ 'package.json': pkg({ test: 'turbo test' }, { workspaces: ['packages/*'] }), 'packages/a/package.json': pkg({ test: 'x' }), 'packages/a/a.test.js': '' })
 		assert.deepEqual(cmds(found), { tests: 'npm run test' })
 	})
+	describe('a folder that depends on something outside it is checked after every change', () => {
+		const web = pkg({ test: 'x' })
+		const paths = (files) => Object.fromEntries(seen(files).config.checks.map((c) => [c.name, c.paths]))
+		for (const [what, files, expected] of [
+			['a workspace whose root has no scripts', { 'package.json': pkg({}, { workspaces: ['packages/*'] }), 'packages/web/package.json': web, 'packages/shared/package.json': web }, { 'packages/web tests': undefined, 'packages/shared tests': undefined }],
+			['a workspace of pnpm without a package.json', { 'pnpm-workspace.yaml': 'packages: [web, shared]\n', 'web/package.json': web }, { 'web tests': undefined }],
+			['a workspace that lies in a folder', { 'js/package.json': pkg({}, { workspaces: ['*'] }), 'js/web/package.json': web, 'js/web/package-lock.json': '{}', 'api/package.json': web, 'api/package-lock.json': '{}' }, { 'js/web tests': undefined, 'api tests': ['api/**'] }],
+			['the lock file of the root', { 'package-lock.json': '{}', 'web/package.json': web }, { 'web tests': undefined }],
+			['its own lock file', { 'package-lock.json': '{}', 'web/package.json': web, 'web/yarn.lock': '' }, { 'web tests': ['web/**'] }],
+			['a package linked from next to it', { 'web/package.json': pkg({ test: 'x' }, { dependencies: { shared: 'file:../shared' } }), 'shared/a.js': '' }, { 'web tests': undefined }],
+			['a package linked without a word', { 'web/package.json': pkg({ test: 'x' }, { dependencies: { shared: '../shared' } }) }, { 'web tests': undefined }],
+			['a script that reads settings above it', { 'web/package.json': pkg({ test: 'vitest run --config ../vitest.config.ts' }) }, { 'web tests': undefined }],
+			['an import from next to it', { 'web/package.json': web, 'web/src/a.ts': "import { b } from '../../shared/b'\n" }, { 'web tests': undefined }],
+			['an import that stays inside', { 'web/package.json': web, 'web/src/a.ts': "import { b } from '../b'\n" }, { 'web tests': ['web/**'] }],
+			['a workspace of uv', { 'pyproject.toml': '[tool.uv.workspace]\nmembers = ["api"]\n', 'api/pyproject.toml': '[tool.pytest.ini_options]\n' }, { 'api tests': undefined }],
+			['the lock file of the root, in Python', { 'uv.lock': '', 'api/pyproject.toml': '[tool.pytest.ini_options]\n' }, { 'api tests': undefined }],
+			['a Python package from next to it', { 'api/requirements.txt': 'pytest\n-e ../shared\n' }, { 'api tests': undefined }],
+			['settings of the compiler above it', { 'web/package.json': web, 'web/tsconfig.json': '{ "extends": "../tsconfig.base.json" }' }, { 'web tests': undefined }],
+		])
+			test(what, () => assert.deepEqual(paths(files), expected))
+	})
+	test('in a workspace a change of shared code and of the root lock file reaches the package that uses them', () => {
+		const files = { 'package.json': pkg({}, { workspaces: ['packages/*'] }), 'package-lock.json': '{}', 'packages/web/package.json': pkg({ test: 'node ../shared/a.js' }), 'packages/shared/a.js': '0' }
+		for (const [path, text, status] of [['packages/shared/a.js', 'process.exit(1)', 1], ['package-lock.json', '{ }', 0]]) {
+			const { root, write, commit, git } = makeRepo(files)
+			write('harness.config.json', asText({ ...detect(root).config, sandbox: 'none' }))
+			commit('config')
+			git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+			write(path, text)
+			const r = spawnSync(CLI, ['verify', '--json'], { cwd: root, encoding: 'utf8' })
+			assert.deepEqual([r.status, JSON.parse(r.stdout).summary.started], [status, 1], r.stdout)
+		}
+	})
 	test('types without a script: the compiler of the project itself', () => {
 		const files = { 'web/package.json': pkg({}, { devDependencies: { typescript: '5' } }), 'web/tsconfig.json': '{}' }
 		assert.deepEqual(cmds(seen(files)), { 'web types': 'web/node_modules/.bin/tsc --noEmit -p web' })

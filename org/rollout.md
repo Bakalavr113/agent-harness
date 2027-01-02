@@ -63,6 +63,7 @@ GitHub does not let an author approve their own PR, so an agent working under th
 
 - **`checks` runs code of the PR** on the same machine, so malicious code can fake the result of this job. It cannot fake `integrity`. Do not pass secrets to the job.
 - **A weakened test** (`expect(true)`), changed settings of tools and files that start the checks are only shown by the gate. A reviewer has to read the `LOOK` lines.
+- **Changes no check watches:** when every check has `paths` and none of them has changed, the `checks` job ends with 2 and is red. Keep one check without `paths`, see the [guide](../docs/guide.md#which-checks-run).
 - **First connection:** while `harness.config.json` is not on the base branch, the PR is judged by its own file. The first line of the report shows it.
 - **Merge queue** is not supported: approvals from reviews are not read there.
 - **Container:** the [devcontainer](devcontainer/devcontainer.json) loosens seccomp and AppArmor of the container, because bubblewrap does not start otherwise. It has no firewall; an example with one is in the [Claude Code documentation](https://code.claude.com/docs/en/devcontainer).

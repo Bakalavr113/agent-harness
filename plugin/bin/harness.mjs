@@ -8,15 +8,18 @@ import { detect, write } from '../core/detect.mjs'
 import { runGit } from '../core/git.mjs'
 import { runChecks } from '../core/runner.mjs'
 import { makeWrap } from '../core/sandbox.mjs'
+import { EXIT, errorOf } from '../core/verdict.mjs'
 import { CannotJudge, defaultBase, describe, problemsOf, report, verify } from '../core/verify.mjs'
 
-const USAGE = `usage: harness verify [--base <branch or commit>] [--only integrity|checks] [--approved <file>]... [--json]
+const USAGE = `usage: harness verify [--base <branch or commit>] [--policy-ref <commit>] [--only integrity|checks] [--approved <file>]... [--json]
        harness approve [--base <branch or commit>] <file>...
        harness init
+--base: what the work is compared with; the rules still come from the main branch
+--policy-ref: take the rules from this very commit
 --approved: a person agreed that tests in this file go or a script in it changes; only a workflow the pull request cannot edit may pass it
 approve: the same for this machine only, a person has to decide it
 init: writes a first harness.config.json from what lies in the project and runs its checks; a person reads and commits it
-exit code: 0 green, 1 red, 2 cannot judge`
+exit code: 0 green, 1 red, 2 cannot judge: something did not run or finish, so neither is proven`
 
 function readArgs() {
 	try {
@@ -24,6 +27,7 @@ function readArgs() {
 			allowPositionals: true,
 			options: {
 				base: { type: 'string' },
+				'policy-ref': { type: 'string' },
 				only: { type: 'string' },
 				approved: { type: 'string', multiple: true },
 				json: { type: 'boolean' },
@@ -32,7 +36,7 @@ function readArgs() {
 		const [command, ...files] = positionals
 		if (command === 'approve') {
 			if (files.length === 0) throw new Error('name the file a person decided about')
-			if (values.only !== undefined || values.approved !== undefined) throw new Error('approve takes only --base and files')
+			if (values.only !== undefined || values.approved !== undefined || values['policy-ref'] !== undefined) throw new Error('approve takes only --base and files')
 			return { ...values, files }
 		}
 		if (command === 'init') {
@@ -44,14 +48,14 @@ function readArgs() {
 			throw new Error('--only takes integrity or checks')
 		return values
 	} catch (e) {
-		throw new CannotJudge(`${e.message}\n${USAGE}`)
+		throw new CannotJudge(`${e.message}\n${USAGE}`, 'USAGE')
 	}
 }
 
 function approve(root, base, files) {
 	const problems = problemsOf(root, base).filter((p) => p.accept !== undefined)
 	const missing = files.find((f) => !problems.some((p) => p.file === f))
-	if (missing !== undefined) throw new CannotJudge(`${missing} has no deleted or skipped test and no changed script to accept`)
+	if (missing !== undefined) throw new CannotJudge(`${missing} has no deleted or skipped test and no changed script to accept`, 'USAGE')
 	const chosen = problems.filter((p) => files.includes(p.file))
 	accept(root, chosen)
 	console.log(chosen.map((p) => `accepted on this machine: ${describe(p)}`).join('\n'))
@@ -92,19 +96,23 @@ async function init(root) {
 }
 
 const wantsJson = process.argv.includes('--json')
+/** what is known already when something goes wrong */
+const known = {}
 try {
-	const { base = defaultBase(process.cwd()), only, approved = [], files, isInit } = readArgs()
+	const { base, 'policy-ref': policyRef, only, approved = [], files, isInit } = readArgs()
 	if (isInit) await init(process.cwd())
 	else if (files) approve(process.cwd(), base, files)
 	else {
-		const verdict = await verify({ root: process.cwd(), base, only, isAccepted: (p) => approved.includes(p.file) })
+		known.scope = only ?? 'full'
+		const verdict = await verify({ root: process.cwd(), base, policyRef, only, isAccepted: (p) => approved.includes(p.file) })
+		if (verdict.error) console.error(`harness: ${verdict.error}`)
 		console.log(wantsJson ? JSON.stringify(verdict) : report(verdict))
-		process.exitCode = verdict.ok ? 0 : 1
+		process.exitCode = EXIT[verdict.verdict]
 	}
 } catch (e) {
 	// an expected refusal explains itself; anything else is a bug in the harness and needs its trace
 	const expected = e.constructor === Error || ['CannotJudge', 'ConfigError', 'SandboxUnavailable'].includes(e.name)
 	console.error(`harness: ${expected ? e.message : e.stack}`)
-	if (wantsJson) console.log(JSON.stringify({ ok: false, error: e.message }))
-	process.exitCode = 2
+	if (wantsJson) console.log(JSON.stringify(errorOf(e, known)))
+	process.exitCode = EXIT.INCONCLUSIVE
 }

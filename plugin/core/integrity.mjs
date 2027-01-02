@@ -31,13 +31,13 @@ const MAX_SHOWN = 3
 /** a generated bundle is not read line by line, a test of any size is */
 const MAX_BYTES = 2_000_000
 
-function git(root, args, input) {
+export function git(root, args, input) {
 	const r = runGit(root, args, { input, maxBuffer: 1024 * 1024 * 1024, encoding: 'buffer' })
 	if (r.error) throw r.error
 	if (r.status !== 0) throw new Error(`git ${args[0]} failed: ${r.stderr.toString().trim()}`)
 	return r.stdout
 }
-const list = (buffer) => buffer.toString('utf8').split('\0').filter(Boolean)
+export const list = (buffer) => buffer.toString('utf8').split('\0').filter(Boolean)
 
 /** which commit a submodule is at and, as git itself does, whether it was edited since */
 export function submodule(path) {
@@ -93,7 +93,7 @@ function readObjects(root, ids) {
 }
 
 /** every file that differs from the base, also by its mode alone: { path, before, after }, null where it does not exist */
-function changesSince(root, base) {
+export function changesSince(root, base) {
 	const files = new Map()
 	const raw = list(git(root, ['diff', '--raw', '-z', '--no-abbrev', '--no-renames', '--relative', '--ignore-submodules=none', base, '--']))
 	for (let i = 0; i < raw.length; i += 2) {

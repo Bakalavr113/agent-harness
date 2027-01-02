@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { approvedFiles } from '../plugin/core/reviews.mjs'
+import { makeRepo } from './helpers.mjs'
 
 const ROOT = join(import.meta.dirname, '..')
 const read = (path) => readFileSync(join(ROOT, path), 'utf8')
@@ -46,6 +47,42 @@ test('gate.yml: the integrity job runs nothing of the pull request', () => {
 	const job = read('.github/workflows/gate.yml').match(/\n {2}integrity:\n([\s\S]*?)(?=\n {2}\w+:\n)/)[1]
 	assert.match(job, /--only integrity/)
 	assert.doesNotMatch(job, /SETUP|inputs\.setup|npm (ci|install|run)/)
+})
+
+test('gate.yml: both jobs compare with one commit and take the rules from it, and it is fixed before anything else', () => {
+	const gate = read('.github/workflows/gate.yml')
+	const jobs = ['integrity', 'checks'].map((name) => gate.slice(gate.indexOf(`\n  ${name}:\n`)).split(/\n {2}\w+:\n/)[1])
+	const steps = jobs.map((job) => job.match(/- name: Remember the base[^]*?(?=\n {6}(- |#))/)?.[0])
+	assert.ok(steps[0])
+	assert.equal(steps[0], steps[1])
+	assert.match(steps[0], /merge-base HEAD "origin\/\$BASE_REF"/)
+	for (const job of jobs) {
+		assert.match(job, /BASE_SHA: \$\{\{ steps\.base\.outputs\.sha \}\}/)
+		assert.match(job, /POLICY_SHA: \$\{\{ steps\.base\.outputs\.policy \}\}/)
+		assert.match(job, /verify --only \w+ --base "\$BASE_SHA" \$\{POLICY_SHA:\+--policy-ref "\$POLICY_SHA"\}/)
+		assert.ok(job.indexOf('Remember the base') < job.search(/SETUP|harness\.mjs/))
+		// a job that is skipped counts as passed for a required check
+		assert.doesNotMatch(job, /needs:/)
+	}
+	assert.ok(jobs[0].includes('--approved=') && !jobs[1].includes('approved'), 'a yes of a person belongs to integrity, not to the checks')
+})
+
+test('gate.yml: the rules are named when the base has them, and the first pull request with a config is judged by its own', () => {
+	const gate = read('.github/workflows/gate.yml')
+	const script = gate.match(/- name: Remember the base[^]*?run: \|\n((?: {10}.*\n)+)/)[1].replace(/^ {10}/gm, '')
+	const outputs = (repo) => {
+		const file = join(repo.root, '.git/output')
+		const r = spawnSync('bash', ['-e', '-c', script], { cwd: repo.root, env: { ...process.env, BASE_REF: 'main', GITHUB_OUTPUT: file }, encoding: 'utf8' })
+		assert.equal(r.status, 0, r.stderr)
+		return Object.fromEntries(readFileSync(file, 'utf8').trim().split('\n').map((l) => l.split('=')))
+	}
+	for (const [files, hasRules] of [[{ 'harness.config.json': '{}' }, true], [{ 'a.txt': '' }, false]]) {
+		const repo = makeRepo(files)
+		const base = repo.git('rev-parse', 'HEAD').trim()
+		repo.write('harness.config.json', '{ }')
+		repo.commit('work')
+		assert.deepEqual(outputs(repo), { sha: base, policy: hasRules ? base : '' })
+	}
 })
 
 test('the devcontainer brings what the harness needs', () => {

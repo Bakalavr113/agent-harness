@@ -47,6 +47,7 @@ A project without this file is left alone, so the plugin can stay on everywhere.
 ## Learn more
 
 - [How the guard and Stop hook work](docs/guide.md#architecture-and-design-decisions)
+- [Verdicts, exit codes and JSON](docs/guide.md#verdicts) · [Coming from 0.1](docs/guide.md#coming-from-01)
 - [Supported projects and configuration](docs/guide.md#which-projects-fit)
 - [Evaluation method](docs/evaluation.md) · [CI trial](docs/evidence/ci-trial.md) · [Demo limitations](docs/guide.md#demo-limitations-and-next-steps)
 - [Team roles](docs/client/roles.md) · [Organization rollout](org/rollout.md)

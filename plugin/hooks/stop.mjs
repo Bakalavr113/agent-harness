@@ -5,16 +5,16 @@
  * Every folder the session worked in is judged: where it began and the worktrees it went into.
  * This is quick feedback; the final word is the same verdict in CI.
  */
-import { existsSync, lstatSync, readFileSync, readlinkSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { acceptedHere } from '../core/approvals.mjs'
-import { CONFIG_FILE, ConfigError, loadConfig } from '../core/config.mjs'
+import { CONFIG_FILE, ConfigError } from '../core/config.mjs'
 import { record } from '../core/events.mjs'
-import { inspect, submodule } from '../core/integrity.mjs'
 import { ofFolder, ofSession, sha } from '../core/memory.mjs'
 import { SandboxUnavailable } from '../core/sandbox.mjs'
+import { areInputsSame, contents, idOf, ignoredFiles, snapshot } from '../core/state.mjs'
 import { projectIn } from '../core/trees.mjs'
-import { CannotJudge, defaultBase, describe, isLocalOnly, mergeBase, report, verify } from '../core/verify.mjs'
+import { CannotJudge, defaultBase, describe, isLocalOnly, judgedBy, report, verify } from '../core/verify.mjs'
 
 /** a longer hook answer is cut by Claude Code itself, at a place we do not choose */
 const MAX_REPORT = 9000
@@ -23,23 +23,8 @@ const DEFAULT_BLOCKS = 3
 const clip = (text) =>
 	text.length <= MAX_REPORT ? text : `${text.slice(0, MAX_REPORT)}\n… cut, run «harness verify» for the rest`
 
-function contents(path) {
-	const stat = lstatSync(path, { throwIfNoEntry: false })
-	if (!stat) return 'deleted'
-	if (stat.isSymbolicLink()) return `link ${readlinkSync(path)}`
-	if (stat.isFile()) return sha(String(stat.mode), readFileSync(path))
-	// git names another repository that lies here with a slash at the end; it is not part of the project
-	return stat.isDirectory() && !path.endsWith('/') ? `submodule ${submodule(path)}` : 'folder'
-}
-
-/** what the verdict depends on, or null when the branch changes nothing */
-function stateOf(root, against) {
-	const base = mergeBase(root, against)
-	const { config } = loadConfig(root, base)
-	const { changed } = inspect(root, { base, config })
-	const state = sha(base, JSON.stringify(config), ...changed.flatMap((p) => [p, contents(join(root, p))]))
-	return { config, state: changed.length === 0 ? null : state }
-}
+/** what is remembered of a green folder: its state and the ignored files next to it; '' is never equal to anything */
+const memoryOf = (state, ignored) => (ignored === null ? '' : `${state} ${sha(...[...ignored].flat())}`)
 
 /** a list that repeats after every answer stops being read, so only what is new since last time */
 function newsIn(root, look, shown) {
@@ -59,20 +44,39 @@ function askPerson(root, base, problems) {
 	return [`only if a person decided so: cd ${quoted(root)} && ${cli} approve --base ${quoted(base)} -- ${files.map(quoted).join(' ')}`]
 }
 
+/** one word for the journal */
+function codeOf({ ok, reason, problems, results }) {
+	if (ok) return 'ok'
+	if (reason === 'STATE_CHANGED') return 'state-changed'
+	if (reason === 'NO_APPLICABLE_CHECKS') return 'no-applicable-checks'
+	if (problems.length > 0) return problems[0].code
+	if (reason === 'SANDBOX_UNAVAILABLE') return 'cannot-judge'
+	return `check-${results.find((r) => r.status === 'unfinished' || r.status === 'fail').status}`
+}
+
 /** the verdict on one folder of the project; null when there is nothing to judge or it was green already */
 async function judge(root, started, base, { green }) {
 	try {
-		const { config, state } = stateOf(root, base)
-		if (state === null || green.get() === state) return null
+		const by = judgedBy(root, { base })
+		const { config } = by
+		const now = snapshot(root, by)
+		if (now.files.size === 0) return null
+		const known = green.get()
+		const ignored = ignoredFiles(root)
+		if (known !== '' && known === memoryOf(idOf(now), ignored)) return null
 		const budgetMs = config.stopBudgetSec * 1000 - (performance.now() - started)
 		const who = 'accepted by a person on this machine, CI will ask again'
 		const verdict = await verify({ root, base, budgetMs, isAccepted: acceptedHere(root), who })
-		const bad = verdict.results.find((r) => r.status === 'unfinished' || r.status === 'fail')
+		const ignoredNow = verdict.ok ? ignoredFiles(root) : null
+		const isAccounted = ignored && ignoredNow && areInputsSame(ignored, ignoredNow)
+		// the agent cannot repair this, and it is no success either: a person is told
+		const isEmpty = verdict.reason === 'NO_APPLICABLE_CHECKS'
 		return {
 			...verdict,
-			state,
+			...(isEmpty && { ok: true, isEmpty, look: [...verdict.look, { code: 'no-applicable-checks', file: CONFIG_FILE, text: 'no check watches the files that were changed, so nothing was run' }] }),
+			memory: memoryOf(verdict.state.before, isAccounted ? ignoredNow : null),
 			maxBlocks: config.maxStopBlocks,
-			code: verdict.problems[0]?.code ?? (bad ? `check-${bad.status}` : 'ok'),
+			code: codeOf(verdict),
 			text: [report(verdict), ...askPerson(root, base, verdict.problems)].join('\n'),
 		}
 	} catch (e) {
@@ -88,12 +92,15 @@ async function judge(root, started, base, { green }) {
 function answer(judged, blocks) {
 	const news = []
 	for (const { root, name, result, kept } of judged.filter((j) => j.result?.ok)) {
-		kept.green.set(result.state)
+		kept.green.set(result.memory)
 		news.push(...newsIn(root, result.look, kept.shown).map((l) => name + describe(l)))
 	}
 	const red = judged.filter((j) => j.result && !j.result.ok)
 	if (red.length === 0) {
 		blocks.set(0)
+		const results = judged.flatMap((j) => j.result ?? [])
+		if (results.length > 0 && results.every((r) => r.isEmpty))
+			return { verdict: 'not-judged', code: 'no-applicable-checks', out: news.length > 0 && { systemMessage: clip(`Nothing was checked. A person should look at:\n${news.join('\n')}`) } }
 		const out = news.length > 0 && { systemMessage: clip(`Checks are green. A person should look at:\n${news.join('\n')}`) }
 		return { verdict: 'green', code: 'ok', out }
 	}

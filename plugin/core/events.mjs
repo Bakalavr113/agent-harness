@@ -8,13 +8,19 @@ import { join } from 'node:path'
 const FOLDER = '.harness'
 const FILE = 'events.jsonl'
 
+/** the folder of the harness in a project; git does not see it */
+export function ownFolder(root) {
+	const dir = join(root, FOLDER)
+	mkdirSync(dir, { recursive: true })
+	const ignore = join(dir, '.gitignore')
+	if (!existsSync(ignore)) writeFileSync(ignore, '*\n')
+	return dir
+}
+
 /** a journal that cannot be written must not change a verdict */
 export function record(root, { session, kind, verdict, code, ms }) {
 	try {
-		const dir = join(root, FOLDER)
-		mkdirSync(dir, { recursive: true })
-		const ignore = join(dir, '.gitignore')
-		if (!existsSync(ignore)) writeFileSync(ignore, '*\n')
+		const dir = ownFolder(root)
 		const line = { at: new Date().toISOString(), session, kind, verdict, code, ms: Math.round(ms) }
 		appendFileSync(join(dir, FILE), `${JSON.stringify(line)}\n`)
 	} catch (e) {

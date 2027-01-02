@@ -1,6 +1,8 @@
 # The final verdict on a pull request, with the rules of the base branch.
 #   integrity  reads the change and runs nothing from it, so the change cannot fake the answer
 #   checks     runs the checks of the project, that is code of the pull request
+# Both compare with the same commit and read the rules from it, and both find it before anything of the
+# pull request runs. They do not wait for each other: GitHub counts a skipped job as a passed one.
 # Call it from a workflow the pull request cannot edit: see org/rollout.md.
 name: gate
 on:
@@ -40,6 +42,17 @@ jobs:
           path: pr
           fetch-depth: 0
           persist-credentials: false
+      - name: Remember the base before any code of the pull request runs
+        id: base
+        working-directory: pr
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          sha=$(git merge-base HEAD "origin/$BASE_REF")
+          # empty until the base has a config: the pull request that brings the first one is judged by its own
+          policy=$(git ls-tree "$sha" -- harness.config.json | grep -q . && echo "$sha" || true)
+          echo "compared with $sha, rules from ${policy:-the pull request}"
+          { echo "sha=$sha"; echo "policy=$policy"; } >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.harness-repository }}
@@ -63,11 +76,12 @@ jobs:
       - name: Integrity
         working-directory: pr
         env:
-          BASE_REF: ${{ github.base_ref }}
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+          POLICY_SHA: ${{ steps.base.outputs.policy }}
         run: |
           args=()
           while IFS= read -r file; do args+=("--approved=$file"); done < ../approved.txt
-          ../harness/plugin/bin/harness.mjs verify --only integrity --base "origin/$BASE_REF" "${args[@]}"
+          ../harness/plugin/bin/harness.mjs verify --only integrity --base "$BASE_SHA" ${POLICY_SHA:+--policy-ref "$POLICY_SHA"} "${args[@]}"
 
   checks:
     runs-on: ubuntu-24.04
@@ -86,7 +100,12 @@ jobs:
         working-directory: pr
         env:
           BASE_REF: ${{ github.base_ref }}
-        run: echo "sha=$(git merge-base HEAD "origin/$BASE_REF")" >> "$GITHUB_OUTPUT"
+        run: |
+          sha=$(git merge-base HEAD "origin/$BASE_REF")
+          # empty until the base has a config: the pull request that brings the first one is judged by its own
+          policy=$(git ls-tree "$sha" -- harness.config.json | grep -q . && echo "$sha" || true)
+          echo "compared with $sha, rules from ${policy:-the pull request}"
+          { echo "sha=$sha"; echo "policy=$policy"; } >> "$GITHUB_OUTPUT"
       - name: Let bubblewrap start
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
@@ -110,4 +129,5 @@ jobs:
         working-directory: pr
         env:
           BASE_SHA: ${{ steps.base.outputs.sha }}
-        run: ../harness/plugin/bin/harness.mjs verify --only checks --base "$BASE_SHA"
+          POLICY_SHA: ${{ steps.base.outputs.policy }}
+        run: ../harness/plugin/bin/harness.mjs verify --only checks --base "$BASE_SHA" ${POLICY_SHA:+--policy-ref "$POLICY_SHA"}

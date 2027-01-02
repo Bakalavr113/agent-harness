@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -57,10 +57,25 @@ test('a check for other files is skipped, and runs when one of its files changed
 	assert.equal((await run(ui, 5000, ['README.md', 'src/a.ts'])).results[0].status, 'fail')
 })
 
-test('a missing program is red', async () => {
+test('a missing program is not green, and it is told from a check that failed', async () => {
 	const r = await run([{ name: 'gone', cmd: ['no-such-program-here'], timeoutSec: 5 }])
-	assert.deepEqual([r.ok, r.results[0].status], [false, 'fail'])
+	assert.deepEqual([r.ok, r.results[0].status, r.results[0].reason], [false, 'unfinished', 'CHECK_NOT_STARTED'])
 	assert.match(r.results[0].out, /no-such-program-here/)
+})
+
+test('a program that the system refuses to start does not take the other results with it', async () => {
+	writeFileSync(join(root, 'garbage'), '\u0000\u0001', { mode: 0o755 })
+	const bad = node('bad', 'process.exit(1)')
+	const not = (name, cmd) => ({ name, cmd: [cmd], timeoutSec: 5 })
+	const r = await run([bad, not('nul', 'a\0b'), not('garbage', './garbage')])
+	// Linux gives a file that is no program to the shell, so there it did run
+	const garbage = process.platform === 'linux' ? ['fail', undefined] : ['unfinished', 'CHECK_NOT_STARTED']
+	assert.deepEqual(r.results.map((x) => [x.status, x.reason]), [['fail', undefined], ['unfinished', 'CHECK_NOT_STARTED'], garbage])
+})
+
+test('a check that prints the name of the sandbox is still a red check', async () => {
+	const r = await run([node('bad', 'console.log("sandbox-exec: my tool found 3 errors"); process.exit(1)')], 5000, [], (c) => ['/usr/bin/env', ...c])
+	assert.equal(r.results[0].status, 'fail')
 })
 
 test('a check killed from outside is red', async () => {
