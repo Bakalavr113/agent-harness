@@ -40,7 +40,7 @@ const table = [
 	[false, 'src/tests.ts', '**/*.{test,spec}.*'],
 ]
 for (const [expected, path, glob] of table)
-	test.skip(`${glob} ${expected ? 'matches' : 'does not match'} ${path}`, () => {
+	test(`${glob} ${expected ? 'matches' : 'does not match'} ${path}`, () => {
 		assert.equal(matches(path, [glob]), expected)
 	})
 

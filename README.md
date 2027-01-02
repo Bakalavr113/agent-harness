@@ -55,3 +55,4 @@ A project without this file is left alone, so the plugin can stay on everywhere.
 ## License
 
 [MIT](LICENSE)
+trial
