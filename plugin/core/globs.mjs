@@ -21,3 +21,4 @@ export const matches = (path, globs) =>
 		const glob = anchored(normal(g))
 		return [glob, `${glob}/**`].some((p) => matchesGlob(path, p) || matchesGlob(showDots(path), showDots(p)))
 	})
+// trial
